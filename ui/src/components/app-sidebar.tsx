@@ -301,39 +301,32 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               asChild
               className="h-auto data-[slot=sidebar-menu-button]:!p-1 hover:bg-accent/50 transition-colors"
             >
-              <Link to="/" onClick={handleMenuItemClick}>
-                <div className="relative flex items-center justify-between w-full">
-                  <div className="flex items-center gap-2">
-                    <img
-                      src={Icon}
-                      alt="Kite Logo"
-                      className="size-6 shrink-0"
-                    />
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-sm font-semibold leading-tight bg-gradient-to-r from-primary to-primary/70 bg-clip-text text-transparent">
-                        Kite
-                      </span>
-                      <VersionInfo />
-                    </div>
-                  </div>
-                  {versionInfo?.hasNewVersion ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        if (versionInfo?.releaseUrl) {
-                          window.open(versionInfo.releaseUrl, '_blank')
-                        }
-                      }}
-                      className="absolute right-0 top-0 mr-1 mt-1 rounded-sm bg-red-500/10 px-1.5 py-0.5 text-xs font-semibold uppercase text-red-500 hover:bg-red-500/20"
-                      title={t('sidebar.updateAvailable')}
+              <div className="relative">
+                <img src={Icon} alt="Kite Logo" className="size-6 shrink-0" />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex items-center justify-between">
+                    <Link
+                      to="/"
+                      onClick={handleMenuItemClick}
+                      className="text-sm font-semibold leading-tight bg-gradient-to-r from-primary to-primary/70 bg-clip-text text-transparent after:absolute after:inset-0"
                     >
-                      New
-                    </button>
-                  ) : null}
+                      Kite
+                    </Link>
+                    {versionInfo?.hasNewVersion && versionInfo.releaseUrl && (
+                      <a
+                        href={versionInfo.releaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="relative mr-1 rounded-sm bg-red-500/10 px-1.5 py-0.5 text-xs font-semibold uppercase leading-none text-red-500 hover:bg-red-500/20"
+                        title={t('sidebar.updateAvailable')}
+                      >
+                        {t('sidebar.newVersion')}
+                      </a>
+                    )}
+                  </div>
+                  <VersionInfo />
                 </div>
-              </Link>
+              </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

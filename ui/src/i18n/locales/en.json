@@ -385,6 +385,7 @@
     "unsetGlobal": "Unset global sidebar",
     "unsetGlobalSuccess": "Global sidebar disabled successfully",
     "unsetGlobalError": "Failed to disable global sidebar",
+    "newVersion": "New",
     "updateAvailable": "A newer Kite version is available"
   },
   "nav": {
