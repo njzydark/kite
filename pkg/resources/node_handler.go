@@ -13,13 +13,15 @@ import (
 	"github.com/zxh326/kite/pkg/kube"
 	"github.com/zxh326/kite/pkg/model"
 	"github.com/zxh326/kite/pkg/rbac"
+	"github.com/zxh326/kite/pkg/utils"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"k8s.io/kubectl/pkg/drain"
-	metricsv1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
+	metricsv1 "k8s.io/metrics/pkg/apis/metrics/v1"
+	metricsv1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -99,7 +101,7 @@ func (h *NodeHandler) DrainNode(c *gin.Context) {
 		}
 	}
 
-	if err := drain.RunCordonOrUncordon(drainer, &node, false); err != nil {
+	if err := drain.RunCordonOrUncordon(drainer, &node, true); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to cordon node: " + err.Error()})
 		return
 	}
@@ -207,10 +209,10 @@ func (h *NodeHandler) TaintNode(c *gin.Context) {
 		Effect: corev1.TaintEffect(taintRequest.Effect),
 	}
 
-	// Check if taint with same key already exists and update it, otherwise add new taint
+	// Check if taint with same key and effect already exists and update it, otherwise add new taint
 	found := false
 	for i, taint := range node.Spec.Taints {
-		if taint.Key == taintRequest.Key {
+		if taint.MatchTaint(&newTaint) {
 			node.Spec.Taints[i] = newTaint
 			found = true
 			break
@@ -308,8 +310,32 @@ func (h *NodeHandler) List(c *gin.Context) {
 		return
 	}
 
-	if err := cs.K8sClient.List(c.Request.Context(), &nodeMetrics); err != nil {
-		klog.Warningf("Failed to list node metrics: %v", err)
+	useBeta := cs.K8sClient.MetricsV1Unavailable()
+	if !useBeta {
+		if err := cs.K8sClient.List(c.Request.Context(), &nodeMetrics); err != nil {
+			if isMetricsV1Unavailable(err) {
+				cs.K8sClient.MarkMetricsV1Unavailable()
+				useBeta = true
+			} else {
+				klog.Warningf("Failed to list node metrics: %v", err)
+			}
+		}
+	}
+	if useBeta {
+		var betaNodeMetrics metricsv1beta1.NodeMetricsList
+		if betaErr := cs.K8sClient.List(c.Request.Context(), &betaNodeMetrics); betaErr != nil {
+			klog.Warningf("Failed to list node metrics: %v", betaErr)
+		} else {
+			nodeMetrics.Items = make([]metricsv1.NodeMetrics, len(betaNodeMetrics.Items))
+			for i, item := range betaNodeMetrics.Items {
+				nodeMetrics.Items[i] = metricsv1.NodeMetrics{
+					ObjectMeta: item.ObjectMeta,
+					Timestamp:  item.Timestamp,
+					Window:     item.Window,
+					Usage:      item.Usage,
+				}
+			}
+		}
 	}
 
 	nodeMetricsMap := buildNodeMetricsMap(nodeMetrics.Items)
@@ -411,6 +437,10 @@ func listNodeResourceRequestsFromAllPods(ctx context.Context, k8sClient *kube.K8
 }
 
 func addPodResources(metrics *common.MetricsCell, pod *corev1.Pod) {
+	// Terminated pods no longer consume the node's allocatable resources.
+	if utils.IsPodErrorOrSuccess(pod) {
+		return
+	}
 	metrics.Pods++
 	for _, container := range pod.Spec.Containers {
 		if cpuRequest := container.Resources.Requests.Cpu(); cpuRequest != nil {

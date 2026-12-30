@@ -66,8 +66,6 @@ import { StorageClass, StorageClassList } from 'kubernetes-types/storage/v1'
 
 import type { ResourceType } from '@/lib/resource-metadata'
 
-import { Gateway, HTTPRoute } from './gateway'
-
 export type { ResourceType } from '@/lib/resource-metadata'
 
 export interface CustomResource {
@@ -247,7 +245,7 @@ export interface HelmReleaseInstallRequest {
 }
 
 export interface HelmReleaseUpgradeRequest {
-  chartUrl?: string
+  chartUrl: string
   repositoryName?: string
   source?: 'repository' | 'artifacthub'
   values?: Record<string, unknown>
@@ -349,14 +347,6 @@ export interface ResourcesTypeMap {
   limitranges: KubernetesResourceList
   resourcequotas: KubernetesResourceList
   componentstatuses: KubernetesResourceList
-  gateways: {
-    items: Gateway[]
-    metadata?: listMetadataType
-  }
-  httproutes: {
-    items: HTTPRoute[]
-    metadata?: listMetadataType
-  }
   configmaps: ConfigMapList
   secrets: SecretList
   persistentvolumeclaims: PersistentVolumeClaimList
@@ -477,8 +467,6 @@ export interface ResourceTypeMap {
   limitranges: KubernetesResource
   resourcequotas: KubernetesResource
   componentstatuses: KubernetesResource
-  gateways: Gateway
-  httproutes: HTTPRoute
   configmaps: ConfigMap
   secrets: Secret
   persistentvolumeclaims: PersistentVolumeClaim
@@ -552,6 +540,11 @@ export interface UsageDataPoint {
   value: number
 }
 
+export interface NamedSeries {
+  name: string
+  data: UsageDataPoint[]
+}
+
 export interface ResourceUsageHistory {
   cpu: UsageDataPoint[]
   memory: UsageDataPoint[]
@@ -559,6 +552,11 @@ export interface ResourceUsageHistory {
   networkOut: UsageDataPoint[]
   diskRead: UsageDataPoint[]
   diskWrite: UsageDataPoint[]
+  diskUsage?: UsageDataPoint[]
+  load1?: UsageDataPoint[]
+  load5?: UsageDataPoint[]
+  load15?: UsageDataPoint[]
+  podCount?: UsageDataPoint[]
 }
 
 // Pod monitoring types
@@ -569,7 +567,26 @@ export interface PodMetrics {
   networkOut?: UsageDataPoint[]
   diskRead?: UsageDataPoint[]
   diskWrite?: UsageDataPoint[]
+  cpuThrottling?: UsageDataPoint[]
+  memoryRss?: UsageDataPoint[]
+  memoryCache?: UsageDataPoint[]
+  networkDropsIn?: UsageDataPoint[]
+  networkDropsOut?: UsageDataPoint[]
+  networkErrorsIn?: UsageDataPoint[]
+  networkErrorsOut?: UsageDataPoint[]
+  restarts?: UsageDataPoint[]
+  filesystemUsage?: UsageDataPoint[]
+  cpuByPod?: NamedSeries[]
+  memoryByPod?: NamedSeries[]
   fallback?: boolean
+}
+
+export interface PVCMetrics {
+  usedBytes: UsageDataPoint[]
+  capacityBytes: UsageDataPoint[]
+  availableBytes: UsageDataPoint[]
+  inodesUsed?: UsageDataPoint[]
+  inodesTotal?: UsageDataPoint[]
 }
 
 export interface OverviewData {
@@ -637,11 +654,15 @@ export interface Cluster {
   clusterAgent: boolean
   clusterAgentVersion?: string
   connected: boolean
+  impersonate?: boolean
+  impersonateUsernamePrefix?: string
+  impersonateGroupsPrefix?: string
   isDefault: boolean
   createdAt: string
   updatedAt: string
   prometheusURL?: string
   error?: string
+  syncing?: boolean
 }
 
 export interface OAuthProvider {
@@ -747,6 +768,19 @@ export interface ResourceHistoryResponse {
     hasNextPage: boolean
     hasPrevPage: boolean
   }
+}
+
+export interface PodExecRequest {
+  command: string[]
+  container?: string
+  timeoutSeconds?: number
+}
+
+export interface PodExecResponse {
+  stdout: string
+  stderr: string
+  truncated: boolean
+  exitCode: number
 }
 
 export type WorkloadRevisionResourceType =

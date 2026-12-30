@@ -238,7 +238,6 @@ function AddRepositoryDialog({
               <Input
                 id="helm-repository-url"
                 type="url"
-                style={{ fontFeatureSettings: '"liga" 0, "calt" 0' }}
                 value={url}
                 onChange={(event) => {
                   const value = event.target.value
@@ -641,7 +640,7 @@ export function HelmChartListPage() {
               </div>
             ) : null}
             {isArtifactHubSource ? (
-              <div className="flex h-9 items-center gap-2 rounded-md border px-3">
+              <div className="flex h-8 items-center gap-2 rounded-md border px-3">
                 <Switch
                   id="artifacthub-verified-publisher"
                   checked={verifiedPublisherOnly}

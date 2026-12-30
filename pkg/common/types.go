@@ -43,10 +43,12 @@ type ImportClustersRequest struct {
 }
 
 type ClusterInfo struct {
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	IsDefault bool   `json:"isDefault"`
-	Error     string `json:"error,omitempty"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	IsDefault   bool   `json:"isDefault"`
+	Impersonate bool   `json:"impersonate,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Syncing     bool   `json:"syncing,omitempty"`
 }
 
 type MetricsCell struct {

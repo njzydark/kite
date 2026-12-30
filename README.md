@@ -8,12 +8,14 @@
 
 Kite is a lightweight, open-source Kubernetes workspace for multi-cluster operations, observability, access control, and AI-assisted troubleshooting.
 
+Use **Kite Desktop (Beta)** on macOS and Windows, or deploy Kite as a shared web console.
+
 [![Release](https://img.shields.io/github/v/release/kite-org/kite?style=flat-square&logo=github&label=Release)](https://github.com/kite-org/kite/releases)
 [![Stars](https://img.shields.io/github/stars/kite-org/kite?style=flat-square&logo=github&label=Stars)](https://github.com/kite-org/kite/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/kite-org/kite/total?style=flat-square&logo=github&label=Downloads)](https://github.com/kite-org/kite/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-green.svg?style=flat-square)](LICENSE)
 
-[**Documentation**](https://kite.zzde.me) · [**Releases**](https://github.com/kite-org/kite/releases) · [**Community**](https://join.slack.com/t/kite-dashboard/shared_invite/zt-3cl9mccs7-eQZ1_t6IoTPHZkxXED1ceg)
+[**Documentation**](https://kitehq.dev) · [**Releases**](https://github.com/kite-org/kite/releases) · [**Community**](https://join.slack.com/t/kite-dashboard/shared_invite/zt-3cl9mccs7-eQZ1_t6IoTPHZkxXED1ceg)
 
 **English** · [中文](./README_zh.md)
 
@@ -46,7 +48,25 @@ Kite is a lightweight, open-source Kubernetes workspace for multi-cluster operat
 
 ## Quick Start
 
-### Helm
+### Kite Desktop (Beta)
+
+Manage your clusters with local kubeconfig files on macOS and Windows, without deploying a Kite server.
+
+Download: [macOS DMG](https://github.com/kite-org/kite/releases/latest/download/kite-darwin-arm64.dmg) · [Windows x64 installer](https://github.com/kite-org/kite/releases/latest/download/kite-windows-amd64.exe).
+
+On macOS (Apple Silicon, macOS 13+), you can also install with Homebrew:
+
+```bash
+brew install --cask kite-org/tap/kite
+```
+
+The macOS beta is not yet signed or notarized. If the first launch is blocked, run:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Kite.app"
+```
+
+### Self-hosted with Helm
 
 For a quick evaluation, install Kite from the OCI registry into a dedicated namespace:
 
@@ -65,7 +85,7 @@ kubectl port-forward --namespace kite-system svc/kite 8080:8080
 Open [http://localhost:8080](http://localhost:8080), create the first administrator, and follow the setup flow to connect a cluster. When Kite runs inside the cluster it manages, choose the `in-cluster` connection type for the simplest setup.
 
 > [!IMPORTANT]
-> The default chart values are intended for evaluation. Before using Kite in production, enable persistent storage or configure an external database, replace the default encryption key, and review the chart's cluster-wide RBAC permissions. See the [installation guide](https://kite.zzde.me/guide/installation) and [chart values](https://kite.zzde.me/config/chart-values).
+> The default chart values are intended for evaluation. Before using Kite in production, enable persistent storage or configure an external database, replace the default encryption key, and review the chart's cluster-wide RBAC permissions. See the [installation guide](https://kitehq.dev/guide/installation) and [chart values](https://kitehq.dev/config/chart-values).
 
 ## Other Installation Options
 
@@ -93,7 +113,7 @@ The manifest grants its service account `cluster-admin`. Review and restrict the
 
 ### Build from Source
 
-Building Kite requires Go 1.26, Node.js `^20.19.0` or `>=22.12.0`, pnpm, and Make.
+Building Kite requires Go 1.27, Node.js `^20.19.0` or `>=22.12.0`, pnpm, and Make.
 
 ```bash
 git clone https://github.com/kite-org/kite.git
@@ -105,14 +125,15 @@ make build
 
 ## Documentation
 
-| Topic | Guide |
-| --- | --- |
-| Installation and exposure | [Installation](https://kite.zzde.me/guide/installation) |
-| Users, authentication, and permissions | [User management](https://kite.zzde.me/config/user-management) · [RBAC](https://kite.zzde.me/config/rbac-config) |
-| Monitoring | [Prometheus setup](https://kite.zzde.me/config/prometheus-setup) |
-| Operations | [Helm management](https://kite.zzde.me/guide/helm-management) · [Kite Cluster Agent](https://kite.zzde.me/guide/kite-cluster-agent) |
-| AI | [AI assistant](https://kite.zzde.me/guide/ai-assistant) |
-| API | [API documentation](https://kite.zzde.me/api/authentication) |
+| Topic                                  | Guide                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop (Beta)                         | [Desktop guide](./docs/guide/desktop.md)                                                                                        |
+| Installation and exposure              | [Installation](https://kitehq.dev/guide/installation)                                                                           |
+| Users, authentication, and permissions | [User management](https://kitehq.dev/config/user-management) · [RBAC](https://kitehq.dev/config/rbac-config)                    |
+| Monitoring                             | [Prometheus setup](https://kitehq.dev/config/prometheus-setup)                                                                  |
+| Operations                             | [Helm management](https://kitehq.dev/guide/helm-management) · [Kite Cluster Agent](https://kitehq.dev/guide/kite-cluster-agent) |
+| AI                                     | [AI assistant](https://kitehq.dev/guide/ai-assistant)                                                                           |
+| API                                    | [API documentation](https://kitehq.dev/api/authentication)                                                                      |
 
 ## Community
 

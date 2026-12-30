@@ -1,3 +1,5 @@
+import type { YamlEditorProps } from '@kite-dev/plugin-sdk/ui'
+
 import { MonacoEditor } from '@/lib/monaco-loader'
 import {
   defineMonacoBackgroundThemes,
@@ -6,20 +8,13 @@ import {
 
 import { useAppearance } from './appearance-provider'
 
-interface SimpleYamlEditorProps {
-  value: string
-  onChange: (value: string | undefined) => void
-  disabled?: boolean
-  height?: string
-}
-
 export function SimpleYamlEditor({
   value,
   onChange,
   disabled = false,
   height = '400px',
-}: SimpleYamlEditorProps) {
-  const { actualTheme, colorTheme } = useAppearance()
+}: YamlEditorProps) {
+  const { actualTheme, colorTheme, monoFontFamily } = useAppearance()
   const themeMode = actualTheme === 'dark' ? 'dark' : 'light'
   const backgroundColor = useMonacoBackgroundColor(
     '--background',
@@ -73,8 +68,7 @@ export function SimpleYamlEditor({
             verticalScrollbarSize: 8,
             horizontalScrollbarSize: 8,
           },
-          fontFamily:
-            "'Maple Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, 'Courier New', monospace",
+          fontFamily: monoFontFamily,
         }}
       />
     </div>

@@ -13,6 +13,21 @@
 {{- fail "serviceAccess requires an HTTPS host or one enabled ingress host" }}
 {{- end }}
 {{- end }}
+{{- $plugins := .Values.plugins | default dict }}
+{{- $persistence := $plugins.persistence | default dict }}
+{{- $tls := .Values.tls | default dict }}
+{{- if and $tls.enabled (not $tls.secretName) }}
+{{- fail "tls.secretName is required when tls.enabled is true" }}
+{{- end }}
+{{- $livenessProbe := deepCopy (.Values.livenessProbe | default dict) }}
+{{- $readinessProbe := deepCopy (.Values.readinessProbe | default dict) }}
+{{- if $tls.enabled }}
+{{- range (list $livenessProbe $readinessProbe) }}
+{{- if .httpGet }}
+{{- $_ := set .httpGet "scheme" "HTTPS" }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,6 +85,8 @@ spec:
             - secretRef:
                 name: {{ include "kite.secret" . }}
           env:
+            - name: PLUGIN_DIR
+              value: {{ $plugins.directory | default "/data/plugins" | quote }}
             {{- if .Values.serviceAccess.domain }}
             - name: SERVICE_ACCESS_DOMAIN
               value: {{ .Values.serviceAccess.domain | quote }}
@@ -96,14 +113,20 @@ spec:
             - name: KITE_CONFIG_FILE
               value: /etc/kite/config.yaml
             {{- end }}
+            {{- if $tls.enabled }}
+            - name: TLS_CERT_FILE
+              value: /etc/kite-tls/tls.crt
+            - name: TLS_KEY_FILE
+              value: /etc/kite-tls/tls.key
+            {{- end }}
           {{- with .Values.extraEnvs }}
           {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.livenessProbe }}
+          {{- with $livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.readinessProbe }}
+          {{- with $readinessProbe }}
           readinessProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -120,9 +143,18 @@ spec:
               mountPath: /etc/kite
               readOnly: true
           {{- end }}
+          {{- if $tls.enabled }}
+            - name: kite-tls
+              mountPath: /etc/kite-tls
+              readOnly: true
+          {{- end }}
           {{- if and (eq .Values.db.type "sqlite")}}
             - name: {{ include "kite.fullname" . }}-storage
               mountPath: {{ .Values.db.sqlite.persistence.mountPath }}
+          {{- end }}
+          {{- if $persistence.enabled }}
+            - name: {{ include "kite.fullname" . }}-plugins
+              mountPath: {{ $plugins.directory | default "/data/plugins" | quote }}
           {{- end }}
       volumes:
       {{- if .Values.config.enabled }}
@@ -132,6 +164,11 @@ spec:
             items:
               - key: config.yaml
                 path: config.yaml
+      {{- end }}
+      {{- if $tls.enabled }}
+        - name: kite-tls
+          secret:
+            secretName: {{ $tls.secretName | quote }}
       {{- end }}
       {{- if eq .Values.db.type "sqlite"}}
         - name: {{ include "kite.fullname" . }}-storage
@@ -145,6 +182,11 @@ spec:
       {{- else }}
           emptyDir: {}
       {{- end }}
+      {{- end }}
+      {{- if $persistence.enabled }}
+        - name: {{ include "kite.fullname" . }}-plugins
+          persistentVolumeClaim:
+            claimName: {{ $persistence.existingClaim | default (printf "%s-plugins" (include "kite.fullname" .)) }}
       {{- end }}
       {{- with .Values.volumes }}
       {{- toYaml . | nindent 8 }}

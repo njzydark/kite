@@ -1,16 +1,14 @@
-import { useMemo, useState } from 'react'
-import {
-  IconPlayerPause,
-  IconPlayerPlay,
-  IconPlayerPlayFilled,
-} from '@tabler/icons-react'
+import { useCallback, useMemo, useState } from 'react'
 import { CronJob, Job } from 'kubernetes-types/batch/v1'
+import type { Container } from 'kubernetes-types/core/v1'
+import { Pause, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import {
   createResource,
   updateResource,
+  updateResourceFromYaml,
   useResource,
   useResources,
   useResourcesEvents,
@@ -24,18 +22,17 @@ import { formatDate, getAge, translateError } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { ContainerInfoCard } from '@/components/container-info-card'
 import { CronJobJobLink, CronJobOverview } from '@/components/cronjob-overview'
 import { EventTable } from '@/components/event-table'
 import { RelatedResourcesTable } from '@/components/related-resource-table'
 import { ResourceHistoryTable } from '@/components/resource-history-table'
+import { ResourceYaml } from '@/components/resource-yaml'
 import { Column, SimpleTable } from '@/components/simple-table'
 import { VolumeTable } from '@/components/volume-table'
 
-import {
-  ResourceDetailShell,
-  type ResourceDetailShellTab,
-} from './resource-detail-shell'
+import { ResourceDetailShell } from './resource-detail-shell'
 
 export function CronJobDetail(props: { namespace: string; name: string }) {
   const { namespace, name } = props
@@ -154,8 +151,8 @@ export function CronJobDetail(props: { namespace: string; name: string }) {
     await Promise.all([refetchCronJob(), refetchJobs()])
   }
 
-  const handleSaveYaml = async (content: CronJob) => {
-    await updateResource('cronjobs', name, namespace, content)
+  const handleSaveYaml = async (content: CronJob, original: CronJob) => {
+    await updateResourceFromYaml('cronjobs', name, namespace, original, content)
     toast.success('CronJob YAML saved successfully')
     await refetchCronJob()
   }
@@ -232,6 +229,43 @@ export function CronJobDetail(props: { namespace: string; name: string }) {
     }
   }
 
+  const handleContainerUpdate = useCallback(
+    async (updatedContainer: Container, init: boolean) => {
+      if (!cronjob) return
+      try {
+        const updated = JSON.parse(JSON.stringify(cronjob)) as CronJob
+        const podSpec = updated.spec?.jobTemplate?.spec?.template?.spec
+        if (!podSpec) return
+
+        if (init) {
+          podSpec.initContainers = (podSpec.initContainers || []).map(
+            (container) =>
+              container.name === updatedContainer.name
+                ? updatedContainer
+                : container
+          )
+        } else {
+          podSpec.containers = podSpec.containers.map((container) =>
+            container.name === updatedContainer.name
+              ? updatedContainer
+              : container
+          )
+        }
+
+        await updateResource('cronjobs', name, namespace, updated)
+        toast.success(
+          t('common.messages.containerUpdated', {
+            defaultValue: 'Container updated successfully',
+          })
+        )
+        await refetchCronJob()
+      } catch (err) {
+        toast.error(translateError(err, t))
+      }
+    },
+    [cronjob, name, namespace, refetchCronJob, t]
+  )
+
   const templateSpec =
     cronjob?.spec?.jobTemplate?.spec?.template?.spec || undefined
   const initContainers = useMemo(
@@ -251,132 +285,6 @@ export function CronJobDetail(props: { namespace: string; name: string }) {
     [containers, initContainers]
   )
 
-  const extraTabs = useMemo<ResourceDetailShellTab<CronJob>[]>(() => {
-    const tabs: ResourceDetailShellTab<CronJob>[] = [
-      {
-        value: 'jobs',
-        label: (
-          <>
-            {t('common.tabs.jobs', 'Jobs')}
-            <Badge variant="secondary">{cronJobJobs.length}</Badge>
-          </>
-        ),
-        content: (
-          <Card>
-            <CardContent className="pt-6">
-              <SimpleTable<Job>
-                data={sortedJobs}
-                columns={jobColumns}
-                emptyMessage={t(
-                  'cronjobs.noJobs',
-                  'No jobs found for this CronJob'
-                )}
-                pagination={{
-                  enabled: true,
-                  pageSize: 20,
-                  showPageInfo: true,
-                }}
-              />
-            </CardContent>
-          </Card>
-        ),
-      },
-      {
-        value: 'containers',
-        label: (
-          <>
-            {t('common.tabs.containers', 'Containers')}
-            <Badge variant="secondary">
-              {containers.length + initContainers.length}
-            </Badge>
-          </>
-        ),
-        content: (
-          <div className="space-y-4">
-            {initContainers.length > 0 ? (
-              <div className="space-y-3">
-                {initContainers.map((container) => (
-                  <ContainerInfoCard
-                    key={container.name}
-                    container={container}
-                    init
-                  />
-                ))}
-              </div>
-            ) : null}
-            <div className="space-y-3">
-              {containers.map((container) => (
-                <ContainerInfoCard key={container.name} container={container} />
-              ))}
-            </div>
-          </div>
-        ),
-      },
-      {
-        value: 'volumes',
-        label: (
-          <>
-            {t('common.tabs.volumes', 'Volumes')}
-            <Badge variant="secondary">{volumes.length}</Badge>
-          </>
-        ),
-        content: (
-          <VolumeTable
-            namespace={namespace}
-            volumes={volumes}
-            containers={allContainers}
-            isLoading={isLoading}
-          />
-        ),
-      },
-      {
-        value: 'related',
-        label: t('common.tabs.related', 'Related'),
-        content: (
-          <RelatedResourcesTable
-            resource="cronjobs"
-            name={name}
-            namespace={namespace}
-          />
-        ),
-      },
-      {
-        value: 'history',
-        label: t('common.tabs.history', 'History'),
-        content: cronjob ? (
-          <ResourceHistoryTable
-            resourceType="cronjobs"
-            name={name}
-            namespace={namespace}
-            currentResource={cronjob}
-          />
-        ) : null,
-      },
-      {
-        value: 'events',
-        label: t('common.tabs.events', 'Events'),
-        content: (
-          <EventTable resource="cronjobs" name={name} namespace={namespace} />
-        ),
-      },
-    ]
-
-    return tabs
-  }, [
-    allContainers,
-    cronJobJobs,
-    cronjob,
-    containers,
-    initContainers,
-    isLoading,
-    jobColumns,
-    name,
-    namespace,
-    sortedJobs,
-    t,
-    volumes,
-  ])
-
   return (
     <ResourceDetailShell
       resourceType="cronjobs"
@@ -387,20 +295,151 @@ export function CronJobDetail(props: { namespace: string; name: string }) {
       isLoading={isLoading}
       error={isError ? cronJobError : null}
       onRefresh={handleRefresh}
-      onSaveYaml={handleSaveYaml}
-      overview={
-        cronjob ? (
-          <CronJobOverview
-            cronjob={cronjob}
-            namespace={namespace}
-            name={name}
-            jobs={sortedJobs}
-            isJobsLoading={isLoadingJobs}
-            events={cronJobEvents}
-            isEventsLoading={isEventsLoading}
-          />
-        ) : null
-      }
+      tabs={[
+        {
+          value: 'overview',
+          label: t('common.tabs.overview'),
+          content: cronjob ? (
+            <CronJobOverview
+              cronjob={cronjob}
+              namespace={namespace}
+              name={name}
+              jobs={sortedJobs}
+              isJobsLoading={isLoadingJobs}
+              events={cronJobEvents}
+              isEventsLoading={isEventsLoading}
+              onContainerUpdate={handleContainerUpdate}
+            />
+          ) : null,
+        },
+        {
+          value: 'jobs',
+          label: (
+            <>
+              {t('common.tabs.jobs', 'Jobs')}
+              <Badge variant="secondary">{cronJobJobs.length}</Badge>
+            </>
+          ),
+          content: (
+            <Card>
+              <CardContent>
+                <SimpleTable<Job>
+                  data={sortedJobs}
+                  columns={jobColumns}
+                  emptyMessage={t(
+                    'cronjobs.noJobs',
+                    'No jobs found for this CronJob'
+                  )}
+                  pagination={{
+                    enabled: true,
+                    pageSize: 20,
+                    showPageInfo: true,
+                  }}
+                />
+              </CardContent>
+            </Card>
+          ),
+        },
+        {
+          value: 'containers',
+          label: (
+            <>
+              {t('common.tabs.containers', 'Containers')}
+              <Badge variant="secondary">
+                {containers.length + initContainers.length}
+              </Badge>
+            </>
+          ),
+          content: (
+            <div className="space-y-4">
+              {initContainers.length > 0 ? (
+                <div className="space-y-3">
+                  {initContainers.map((container) => (
+                    <ContainerInfoCard
+                      key={container.name}
+                      container={container}
+                      init
+                      onContainerUpdate={(updatedContainer) =>
+                        handleContainerUpdate(updatedContainer, true)
+                      }
+                    />
+                  ))}
+                </div>
+              ) : null}
+              <div className="space-y-3">
+                {containers.map((container) => (
+                  <ContainerInfoCard
+                    key={container.name}
+                    container={container}
+                    onContainerUpdate={(updatedContainer) =>
+                      handleContainerUpdate(updatedContainer, false)
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          ),
+        },
+        {
+          value: 'yaml',
+          label: t('common.tabs.yaml'),
+          content: ({ resource, refreshKey }) => (
+            <ResourceYaml
+              key={refreshKey}
+              value={resource}
+              onSave={handleSaveYaml}
+              fillHeight
+            />
+          ),
+        },
+        {
+          value: 'volumes',
+          label: (
+            <>
+              {t('common.tabs.volumes', 'Volumes')}
+              <Badge variant="secondary">{volumes.length}</Badge>
+            </>
+          ),
+          content: (
+            <VolumeTable
+              namespace={namespace}
+              volumes={volumes}
+              containers={allContainers}
+              isLoading={isLoading}
+            />
+          ),
+        },
+        {
+          value: 'related',
+          label: t('common.tabs.related', 'Related'),
+          content: (
+            <RelatedResourcesTable
+              resource="cronjobs"
+              name={name}
+              namespace={namespace}
+            />
+          ),
+        },
+        {
+          value: 'history',
+          label: t('common.tabs.history', 'History'),
+          content: cronjob ? (
+            <ResourceHistoryTable
+              resourceType="cronjobs"
+              name={name}
+              namespace={namespace}
+              currentResource={cronjob}
+            />
+          ) : null,
+        },
+        {
+          value: 'events',
+          label: t('common.tabs.events', 'Events'),
+          content: (
+            <EventTable resource="cronjobs" name={name} namespace={namespace} />
+          ),
+        },
+      ]}
       headerActions={
         <>
           <Button
@@ -409,30 +448,20 @@ export function CronJobDetail(props: { namespace: string; name: string }) {
             onClick={handleRunNow}
             disabled={isRunningNow}
           >
-            <IconPlayerPlayFilled className="w-4 h-4" />
+            <Play className="w-4 h-4 fill-current" />
             Run Now
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleToggleSuspend}
-            disabled={isTogglingSuspend}
-          >
-            {cronjob?.spec?.suspend ? (
-              <IconPlayerPlay className="w-4 h-4" />
-            ) : (
-              <IconPlayerPause className="w-4 h-4" />
-            )}
-            {cronjob?.spec?.suspend ? 'Resume' : 'Suspend'}
           </Button>
         </>
       }
-      preYamlTabs={extraTabs.filter((tab) =>
-        ['jobs', 'containers'].includes(tab.value)
-      )}
-      extraTabs={extraTabs.filter(
-        (tab) => !['jobs', 'containers'].includes(tab.value)
-      )}
+      menuActions={
+        <DropdownMenuItem
+          onSelect={handleToggleSuspend}
+          disabled={isTogglingSuspend}
+        >
+          {cronjob?.spec?.suspend ? <Play /> : <Pause />}
+          {cronjob?.spec?.suspend ? 'Resume' : 'Suspend'}
+        </DropdownMenuItem>
+      }
     />
   )
 }

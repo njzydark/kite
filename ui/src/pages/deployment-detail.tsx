@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { IconNetwork, IconReload, IconScale } from '@tabler/icons-react'
 import { Deployment } from 'kubernetes-types/apps/v1'
 import type { Container, Service } from 'kubernetes-types/core/v1'
+import { Network, RotateCw, Scaling } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import {
   createResource,
   patchResource,
+  restartWorkload,
   updateResource,
+  updateResourceFromYaml,
   useRelatedResources,
   useResource,
   useResourcesEvents,
@@ -26,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -47,14 +50,12 @@ import { LogViewer } from '@/components/log-viewer'
 import { PodMonitoring } from '@/components/pod-monitoring'
 import { PodTable } from '@/components/pod-table'
 import { RelatedResourcesTable } from '@/components/related-resource-table'
+import { ResourceYaml } from '@/components/resource-yaml'
 import { Terminal } from '@/components/terminal'
 import { VolumeTable } from '@/components/volume-table'
 import { WorkloadHistoryTabs } from '@/components/workload-history-tabs'
 
-import {
-  ResourceDetailShell,
-  type ResourceDetailShellTab,
-} from './resource-detail-shell'
+import { ResourceDetailShell } from './resource-detail-shell'
 
 type ExposeServiceType = 'ClusterIP' | 'NodePort' | 'LoadBalancer'
 
@@ -138,8 +139,14 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
     }
   }, [deployment, refreshInterval])
 
-  const handleSaveYaml = async (content: Deployment) => {
-    await updateResource('deployments', name, namespace, content)
+  const handleSaveYaml = async (content: Deployment, original: Deployment) => {
+    await updateResourceFromYaml(
+      'deployments',
+      name,
+      namespace,
+      original,
+      content
+    )
     toast.success(t('common.messages.yamlSaved'))
     setRefreshInterval(1000)
   }
@@ -147,14 +154,7 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
   const handleRestart = useCallback(async () => {
     if (!deployment) return
     try {
-      const updated = { ...deployment } as Deployment
-      if (!updated.spec!.template?.metadata?.annotations) {
-        updated.spec!.template!.metadata!.annotations = {}
-      }
-      updated.spec!.template!.metadata!.annotations![
-        'kite.kubernetes.io/restartedAt'
-      ] = new Date().toISOString()
-      await updateResource('deployments', name, namespace, updated)
+      await restartWorkload('deployments', name, namespace)
       toast.success(
         t('detail.status.restartInitiated', { resource: 'Deployment' })
       )
@@ -282,189 +282,9 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
     [deployment, name, namespace, t]
   )
 
-  const extraTabs = useMemo<ResourceDetailShellTab<Deployment>[]>(() => {
-    const tabs: ResourceDetailShellTab<Deployment>[] = []
-    const pods = relatedPods || []
-    const containers = deployment?.spec?.template.spec?.containers || []
-    const initContainers = deployment?.spec?.template.spec?.initContainers || []
-
-    tabs.push(
-      {
-        value: 'pods',
-        label: (
-          <>
-            {t('common.tabs.pods')}
-            <Badge variant="secondary">{pods.length}</Badge>
-          </>
-        ),
-        content: (
-          <PodTable
-            pods={pods}
-            isLoading={isLoadingPods}
-            labelSelector={labelSelector}
-          />
-        ),
-      },
-      {
-        value: 'containers',
-        label: (
-          <>
-            {t('common.tabs.containers')}
-            <Badge variant="secondary">
-              {containers.length + initContainers.length}
-            </Badge>
-          </>
-        ),
-        content: (
-          <div className="space-y-4">
-            {initContainers.length > 0 ? (
-              <div className="space-y-3">
-                {initContainers.map((container) => (
-                  <ContainerInfoCard
-                    key={container.name}
-                    container={container}
-                    init
-                    onContainerUpdate={(updatedContainer) =>
-                      handleContainerUpdate(updatedContainer, true)
-                    }
-                  />
-                ))}
-              </div>
-            ) : null}
-            <div className="space-y-3">
-              {containers.map((container) => (
-                <ContainerInfoCard
-                  key={container.name}
-                  container={container}
-                  onContainerUpdate={(updatedContainer) =>
-                    handleContainerUpdate(updatedContainer, false)
-                  }
-                />
-              ))}
-            </div>
-          </div>
-        ),
-      },
-      {
-        value: 'logs',
-        label: t('common.tabs.logs'),
-        content: (
-          <LogViewer
-            namespace={namespace}
-            pods={pods}
-            containers={containers}
-            initContainers={initContainers}
-            labelSelector={labelSelector}
-          />
-        ),
-      },
-      {
-        value: 'terminal',
-        label: t('common.tabs.terminal'),
-        content:
-          pods.length > 0 ? (
-            <Terminal
-              namespace={namespace}
-              pods={pods}
-              containers={containers}
-              initContainers={initContainers}
-            />
-          ) : null,
-      }
-    )
-
-    tabs.push(
-      {
-        value: 'related',
-        label: t('common.tabs.related'),
-        content: (
-          <RelatedResourcesTable
-            resource="deployments"
-            name={name}
-            namespace={namespace}
-          />
-        ),
-      },
-      {
-        value: 'history',
-        label: t('common.tabs.history'),
-        content: deployment ? (
-          <WorkloadHistoryTabs
-            resourceType="deployments"
-            namespace={namespace}
-            name={name}
-            resource={deployment}
-            onRollbackComplete={refetch}
-          />
-        ) : null,
-      }
-    )
-
-    if (deployment?.spec?.template?.spec?.volumes) {
-      tabs.push({
-        value: 'volumes',
-        label: (
-          <>
-            {t('common.tabs.volumes')}
-            <Badge variant="secondary">
-              {deployment.spec.template.spec.volumes.length}
-            </Badge>
-          </>
-        ),
-        content: (
-          <VolumeTable
-            namespace={namespace}
-            volumes={deployment.spec.template.spec.volumes}
-            containers={toSimpleContainer(
-              deployment.spec.template.spec.initContainers,
-              deployment.spec.template.spec.containers
-            )}
-            isLoading={isLoading}
-          />
-        ),
-      })
-    }
-
-    tabs.push(
-      {
-        value: 'events',
-        label: t('common.tabs.events'),
-        content: (
-          <EventTable
-            resource="deployments"
-            name={name}
-            namespace={namespace}
-          />
-        ),
-      },
-      {
-        value: 'monitor',
-        label: t('common.tabs.monitor'),
-        content: (
-          <PodMonitoring
-            namespace={namespace}
-            pods={pods}
-            containers={containers}
-            initContainers={initContainers}
-            labelSelector={labelSelector}
-          />
-        ),
-      }
-    )
-
-    return tabs
-  }, [
-    deployment,
-    isLoading,
-    isLoadingPods,
-    labelSelector,
-    handleContainerUpdate,
-    name,
-    namespace,
-    refetch,
-    relatedPods,
-    t,
-  ])
+  const pods = relatedPods || []
+  const containers = deployment?.spec?.template.spec?.containers || []
+  const initContainers = deployment?.spec?.template.spec?.initContainers || []
 
   return (
     <ResourceDetailShell
@@ -476,40 +296,219 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
       isLoading={isLoading}
       error={isError ? error : null}
       onRefresh={refetch}
-      onSaveYaml={handleSaveYaml}
-      overview={
-        deployment ? (
-          <DeploymentOverview
-            deployment={deployment}
-            namespace={namespace}
-            name={name}
-            pods={relatedPods}
-            isPodsLoading={isLoadingPods}
-            events={deploymentEvents}
-            isEventsLoading={isEventsLoading}
-          />
-        ) : null
+      tabs={[
+        {
+          value: 'overview',
+          label: t('common.tabs.overview'),
+          content: deployment ? (
+            <DeploymentOverview
+              deployment={deployment}
+              namespace={namespace}
+              name={name}
+              pods={relatedPods}
+              isPodsLoading={isLoadingPods}
+              events={deploymentEvents}
+              isEventsLoading={isEventsLoading}
+              onContainerUpdate={handleContainerUpdate}
+            />
+          ) : null,
+        },
+        {
+          value: 'pods',
+          label: (
+            <>
+              {t('common.tabs.pods')}
+              <Badge variant="secondary">{pods.length}</Badge>
+            </>
+          ),
+          content: (
+            <PodTable
+              pods={pods}
+              isLoading={isLoadingPods}
+              labelSelector={labelSelector}
+            />
+          ),
+        },
+        {
+          value: 'containers',
+          label: (
+            <>
+              {t('common.tabs.containers')}
+              <Badge variant="secondary">
+                {containers.length + initContainers.length}
+              </Badge>
+            </>
+          ),
+          content: (
+            <div className="space-y-4">
+              {initContainers.length > 0 ? (
+                <div className="space-y-3">
+                  {initContainers.map((container) => (
+                    <ContainerInfoCard
+                      key={container.name}
+                      container={container}
+                      init
+                      onContainerUpdate={(updatedContainer) =>
+                        handleContainerUpdate(updatedContainer, true)
+                      }
+                    />
+                  ))}
+                </div>
+              ) : null}
+              <div className="space-y-3">
+                {containers.map((container) => (
+                  <ContainerInfoCard
+                    key={container.name}
+                    container={container}
+                    onContainerUpdate={(updatedContainer) =>
+                      handleContainerUpdate(updatedContainer, false)
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          ),
+        },
+        {
+          value: 'yaml',
+          label: t('common.tabs.yaml'),
+          content: ({ resource, refreshKey }) => (
+            <ResourceYaml
+              key={refreshKey}
+              value={resource}
+              onSave={handleSaveYaml}
+              fillHeight
+            />
+          ),
+        },
+        {
+          value: 'logs',
+          label: t('common.tabs.logs'),
+          content: (
+            <LogViewer
+              namespace={namespace}
+              pods={pods}
+              containers={containers}
+              initContainers={initContainers}
+              labelSelector={labelSelector}
+            />
+          ),
+        },
+        {
+          value: 'terminal',
+          label: t('common.tabs.terminal'),
+          content:
+            pods.length > 0 ? (
+              <Terminal
+                namespace={namespace}
+                pods={pods}
+                containers={containers}
+                initContainers={initContainers}
+              />
+            ) : null,
+        },
+        {
+          value: 'related',
+          label: t('common.tabs.related'),
+          content: (
+            <RelatedResourcesTable
+              resource="deployments"
+              name={name}
+              namespace={namespace}
+            />
+          ),
+        },
+        {
+          value: 'history',
+          label: t('common.tabs.history'),
+          content: deployment ? (
+            <WorkloadHistoryTabs
+              resourceType="deployments"
+              namespace={namespace}
+              name={name}
+              resource={deployment}
+              onRollbackComplete={refetch}
+            />
+          ) : null,
+        },
+        ...(deployment?.spec?.template?.spec?.volumes
+          ? [
+              {
+                value: 'volumes',
+                label: (
+                  <>
+                    {t('common.tabs.volumes')}
+                    <Badge variant="secondary">
+                      {deployment.spec.template.spec.volumes.length}
+                    </Badge>
+                  </>
+                ),
+                content: (
+                  <VolumeTable
+                    namespace={namespace}
+                    volumes={deployment.spec.template.spec.volumes}
+                    containers={toSimpleContainer(
+                      deployment.spec.template.spec.initContainers,
+                      deployment.spec.template.spec.containers
+                    )}
+                    isLoading={isLoading}
+                  />
+                ),
+              },
+            ]
+          : []),
+        {
+          value: 'events',
+          label: t('common.tabs.events'),
+          content: (
+            <EventTable
+              resource="deployments"
+              name={name}
+              namespace={namespace}
+            />
+          ),
+        },
+        {
+          value: 'monitor',
+          label: t('common.tabs.monitor'),
+          content: (
+            <PodMonitoring
+              namespace={namespace}
+              pods={pods}
+              containers={containers}
+              initContainers={initContainers}
+              defaultQueryName={`${name}-`}
+              labelSelector={labelSelector}
+            />
+          ),
+        },
+      ]}
+      menuActions={
+        <>
+          <DropdownMenuItem onSelect={() => setIsRestartPopoverOpen(true)}>
+            <RotateCw />
+            {t('common.actions.restart')}
+          </DropdownMenuItem>
+          {relatedResources && !hasRelatedService ? (
+            <DropdownMenuItem
+              onSelect={() => setIsExposeDialogOpen(true)}
+              disabled={isExposing}
+            >
+              <Network />
+              {t('common.actions.expose')}
+            </DropdownMenuItem>
+          ) : null}
+        </>
       }
       headerActions={
         <>
-          {relatedResources && !hasRelatedService ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsExposeDialogOpen(true)}
-              disabled={isExposing}
-            >
-              <IconNetwork className="w-4 h-4" />
-              {t('common.actions.expose')}
-            </Button>
-          ) : null}
           <Popover
             open={isScalePopoverOpen}
             onOpenChange={setIsScalePopoverOpen}
           >
             <PopoverTrigger asChild>
               <Button variant="outline" size="sm">
-                <IconScale className="w-4 h-4" />
+                <Scaling className="w-4 h-4" />
                 {t('common.actions.scale')}
               </Button>
             </PopoverTrigger>
@@ -560,54 +559,44 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
                   </div>
                 </div>
                 <Button onClick={handleScale} className="w-full">
-                  <IconScale className="w-4 h-4 mr-2" />
+                  <Scaling className="w-4 h-4" />
                   {t('common.actions.scale')}
                 </Button>
               </div>
             </PopoverContent>
           </Popover>
-          <Popover
+          <Dialog
             open={isRestartPopoverOpen}
             onOpenChange={setIsRestartPopoverOpen}
           >
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm">
-                <IconReload className="w-4 h-4" />
-                {t('common.actions.restart')}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-80" align="end">
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <h4 className="font-medium">
-                    {t('detail.dialogs.restartDeployment.title')}
-                  </h4>
-                  <p className="text-sm text-muted-foreground">
-                    {t('detail.dialogs.restartDeployment.description')}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    onClick={() => setIsRestartPopoverOpen(false)}
-                    className="flex-1"
-                  >
-                    {t('common.actions.cancel')}
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      handleRestart()
-                      setIsRestartPopoverOpen(false)
-                    }}
-                    className="flex-1"
-                  >
-                    <IconReload className="w-4 h-4 mr-2" />
-                    {t('common.actions.restart')}
-                  </Button>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
+            <DialogContent className="sm:max-w-sm">
+              <DialogHeader>
+                <DialogTitle>
+                  {t('detail.dialogs.restartDeployment.title')}
+                </DialogTitle>
+                <DialogDescription>
+                  {t('detail.dialogs.restartDeployment.description')}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => setIsRestartPopoverOpen(false)}
+                >
+                  {t('common.actions.cancel')}
+                </Button>
+                <Button
+                  onClick={() => {
+                    handleRestart()
+                    setIsRestartPopoverOpen(false)
+                  }}
+                >
+                  <RotateCw className="size-4" />
+                  {t('common.actions.restart')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <Dialog
             open={isExposeDialogOpen}
             onOpenChange={setIsExposeDialogOpen}
@@ -691,7 +680,7 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
                     {t('common.actions.cancel')}
                   </Button>
                   <Button type="submit" disabled={isExposing}>
-                    <IconNetwork className="w-4 h-4 mr-2" />
+                    <Network className="w-4 h-4" />
                     {t('common.actions.expose')}
                   </Button>
                 </DialogFooter>
@@ -700,12 +689,6 @@ export function DeploymentDetail(props: { namespace: string; name: string }) {
           </Dialog>
         </>
       }
-      preYamlTabs={extraTabs.filter((tab) =>
-        ['pods', 'containers'].includes(tab.value)
-      )}
-      extraTabs={extraTabs.filter(
-        (tab) => !['pods', 'containers'].includes(tab.value)
-      )}
     />
   )
 }

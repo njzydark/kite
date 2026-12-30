@@ -301,10 +301,8 @@ export function DeploymentCreateDialog({
             <div className="space-y-2">
               <Label htmlFor="namespace">Namespace *</Label>
               <NamespaceSelector
-                selectedNamespace={formData.namespace}
-                handleNamespaceChange={(namespace) =>
-                  updateFormData({ namespace })
-                }
+                value={formData.namespace}
+                onChange={(namespace) => updateFormData({ namespace })}
               />
             </div>
             <div className="space-y-2">
@@ -316,7 +314,7 @@ export function DeploymentCreateDialog({
                   size="sm"
                   onClick={addLabel}
                 >
-                  <Plus className="w-4 h-4 mr-2" />
+                  <Plus className="w-4 h-4" />
                   Add Label
                 </Button>
               </div>
@@ -377,7 +375,7 @@ export function DeploymentCreateDialog({
                 size="sm"
                 onClick={addVolume}
               >
-                <Plus className="w-4 h-4 mr-2" />
+                <Plus className="w-4 h-4" />
                 Add Volume
               </Button>
             </div>
@@ -490,7 +488,7 @@ export function DeploymentCreateDialog({
                 size="sm"
                 onClick={addContainer}
               >
-                <Plus className="w-4 h-4 mr-2" />
+                <Plus className="w-4 h-4" />
                 Add Container
               </Button>
             </div>
@@ -722,7 +720,7 @@ export function DeploymentCreateDialog({
                             })
                           }}
                         >
-                          <Plus className="w-4 h-4 mr-2" />
+                          <Plus className="w-4 h-4" />
                           Add Volume Mount
                         </Button>
                       </div>

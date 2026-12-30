@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react'
-import { IconBulb, IconFileText, IconTerminal2 } from '@tabler/icons-react'
+import { FileText, Lightbulb, Terminal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { usePodMetrics } from '@/lib/api'
-import { getContainerState, getLastContainerState } from '@/lib/k8s'
+import {
+  getContainerState,
+  getLastContainerState,
+  getStatusDotClassName,
+} from '@/lib/k8s'
 import { cn, formatDate, getAge } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -39,13 +43,13 @@ export function PodContainersCard({
   const { t } = useTranslation()
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {t('common.fields.containers')} ({containers.length})
         </CardTitle>
       </CardHeader>
-      <CardContent className="px-0">
+      <CardContent className="p-0">
         <Table className="w-full min-w-full table-fixed">
           <colgroup>
             <col />
@@ -97,10 +101,10 @@ export function PodContainersCard({
             <TableRow className="hover:bg-transparent">
               <TableCell
                 colSpan={5}
-                className="px-3 py-1.5 text-[11px] leading-none text-muted-foreground"
+                className="px-3 py-1.5 text-xs leading-none text-muted-foreground"
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <IconBulb className="size-3 shrink-0" />
+                  <Lightbulb className="size-3 shrink-0" />
                   {t('pods.containerClickHint')}
                 </span>
               </TableCell>
@@ -174,13 +178,13 @@ function PodOverviewContainerRow({
                 label={`${t('common.tabs.logs')}: ${container.name}`}
                 onClick={() => onContainerSelect(item, 'logs')}
               >
-                <IconFileText className="size-3.5" />
+                <FileText className="size-3.5" />
               </ContainerQuickAction>
               <ContainerQuickAction
                 label={`${t('common.tabs.terminal')}: ${container.name}`}
                 onClick={() => onContainerSelect(item, 'terminal')}
               >
-                <IconTerminal2 className="size-3.5" />
+                <Terminal className="size-3.5" />
               </ContainerQuickAction>
             </span>
             {init ? (
@@ -352,16 +356,6 @@ function MiniSparkline({
       />
     </svg>
   )
-}
-
-function getStatusDotClassName(state: string) {
-  if (state === 'Running' || state === 'Completed') {
-    return 'bg-emerald-500'
-  }
-  if (state === 'Waiting' || state.startsWith('Init')) {
-    return 'bg-yellow-500'
-  }
-  return 'bg-destructive'
 }
 
 function formatStatusLabel(value: string, t: TranslationFn) {

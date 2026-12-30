@@ -11,6 +11,8 @@ export interface BootstrapSetup {
 export interface BootstrapCapabilities {
   serviceAccessEnabled?: boolean
   aiEnabled: boolean
+  aiFloatingEnabled: boolean
+  aiAutoApproveEnabled: boolean
   kubectlEnabled: boolean
 }
 
@@ -24,6 +26,7 @@ export interface AuthProviderCatalog {
 }
 
 export interface BootstrapResponse {
+  kiteVersion: string
   setup: BootstrapSetup
   auth: AuthProviderCatalog
   capabilities: BootstrapCapabilities

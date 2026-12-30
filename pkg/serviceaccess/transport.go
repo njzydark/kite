@@ -246,7 +246,7 @@ func (s *Server) newTransport(item *session) *http.Transport {
 		defer cancel()
 		stop := context.AfterFunc(item.ctx, cancel)
 		defer stop()
-		cs, err := s.cm.GetClientSet(item.Cluster)
+		cs, err := s.clientForOwner(item.Cluster, item.userID)
 		if err != nil {
 			return nil, err
 		}

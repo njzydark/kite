@@ -12,12 +12,12 @@ export function SettingsPage() {
   usePageTitle('Settings')
 
   return (
-    <div className="space-y-2">
-      <div className="mb-4">
-        <div className="flex items-center gap-3 mb-2">
-          <h1 className="text-3xl">{t('settings.title', 'Settings')}</h1>
-        </div>
-        <p className="text-muted-foreground">
+    <div className="flex flex-col gap-2 md:gap-1">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold text-balance">
+          {t('settings.title', 'Settings')}
+        </h1>
+        <p className="text-sm text-pretty text-muted-foreground">
           {t('settings.description', 'Manage clusters, roles and permissions')}
         </p>
       </div>

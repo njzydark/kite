@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useAuth } from '@/contexts/auth-context'
+import { pluginLabel } from '@/plugins/sidebar'
 import {
   CaseSensitive,
   Check,
@@ -10,13 +11,16 @@ import {
   UserCog,
   ZoomIn,
 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -25,29 +29,53 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { useAppearance } from '@/components/appearance-provider'
-import { ColorTheme, colorThemes } from '@/components/color-theme-provider'
+import {
+  ColorTheme,
+  colorThemes,
+  PluginColorThemeEntry,
+} from '@/components/color-theme-provider'
 
 import { AccountSettingsDialog } from './account-settings-dialog'
 import { SidebarCustomizer } from './sidebar-customizer'
 
-const DISPLAY_SCALE_MIN = 80
-const DISPLAY_SCALE_MAX = 120
+const DISPLAY_SCALE_MIN = 85
+const DISPLAY_SCALE_MAX = 115
 const DISPLAY_SCALE_STEP = 5
 
 export function UserMenu() {
+  const { t, i18n } = useTranslation()
   const { user, logout, hasGlobalSidebarPreference } = useAuth()
   const {
     colorTheme,
     setColorTheme,
+    pluginThemes,
     displayScale,
     setDisplayScale,
     font,
     setFont,
+    monoFont,
+    setMonoFont,
   } = useAppearance()
   const [open, setOpen] = useState(false)
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [scaleInput, setScaleInput] = useState(String(displayScale))
   const isPasswordUser = !user?.provider || user.provider === 'password'
+  const pluginThemeGroups = useMemo(() => {
+    const groups = new Map<
+      string,
+      { pluginId: string; pluginName: string; themes: PluginColorThemeEntry[] }
+    >()
+    for (const theme of pluginThemes) {
+      const group = groups.get(theme.pluginId) ?? {
+        pluginId: theme.pluginId,
+        pluginName: theme.pluginName,
+        themes: [],
+      }
+      group.themes.push(theme)
+      groups.set(theme.pluginId, group)
+    }
+    return [...groups.values()]
+  }, [pluginThemes])
 
   if (!user) return null
 
@@ -176,52 +204,145 @@ export function UserMenu() {
                   </DropdownMenuItem>
                 )
               })}
+              {pluginThemeGroups.map((group) => (
+                <Fragment key={group.pluginId}>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>{group.pluginName}</DropdownMenuLabel>
+                  {group.themes.map((theme) => {
+                    const isSelected = theme.id === colorTheme
+
+                    return (
+                      <DropdownMenuItem
+                        key={theme.id}
+                        onClick={() => setColorTheme(theme.id)}
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        className={`flex items-center justify-between gap-2 cursor-pointer ${
+                          isSelected ? 'font-medium text-foreground' : ''
+                        }`}
+                      >
+                        <span>{pluginLabel(theme.label, i18n.language)}</span>
+                        {isSelected && (
+                          <Check className="h-4 w-4 text-primary" />
+                        )}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </Fragment>
+              ))}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
 
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <CaseSensitive className="mr-2 h-4 w-4" />
-              <span>Font</span>
+              <span>{t('userMenu.font.title', 'Font')}</span>
             </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuItem
-                onClick={() => setFont('system')}
-                role="menuitemradio"
-                aria-checked={font === 'system'}
-                className={`flex items-center justify-between gap-2 cursor-pointer ${
-                  font === 'system' ? 'font-medium text-foreground' : ''
-                }`}
-              >
-                <span>System</span>
-                {font === 'system' && (
-                  <Check className="h-4 w-4 text-primary" />
-                )}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => setFont('maple')}
-                role="menuitemradio"
-                aria-checked={font === 'maple'}
-                className={`flex items-center justify-between gap-2 cursor-pointer ${
-                  font === 'maple' ? 'font-medium text-foreground' : ''
-                }`}
-              >
-                <span>Maple</span>
-                {font === 'maple' && <Check className="h-4 w-4 text-primary" />}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => setFont('jetbrains')}
-                role="menuitemradio"
-                aria-checked={font === 'jetbrains'}
-                className={`flex items-center justify-between gap-2 cursor-pointer ${
-                  font === 'jetbrains' ? 'font-medium text-foreground' : ''
-                }`}
-              >
-                <span>JetBrains Mono</span>
-                {font === 'jetbrains' && (
-                  <Check className="h-4 w-4 text-primary" />
-                )}
-              </DropdownMenuItem>
+            <DropdownMenuSubContent className="w-44">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-2xs uppercase tracking-[0.06em] text-muted-foreground">
+                  {t('userMenu.font.interface', 'Interface')}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onClick={() => setFont('system')}
+                  role="menuitemradio"
+                  aria-checked={font === 'system'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    font === 'system' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>{t('userMenu.font.system', 'System')}</span>
+                  {font === 'system' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setFont('inter')}
+                  role="menuitemradio"
+                  aria-checked={font === 'inter'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    font === 'inter' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>Inter</span>
+                  {font === 'inter' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setFont('maple')}
+                  role="menuitemradio"
+                  aria-checked={font === 'maple'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    font === 'maple' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>Maple Mono</span>
+                  {font === 'maple' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setFont('jetbrains')}
+                  role="menuitemradio"
+                  aria-checked={font === 'jetbrains'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    font === 'jetbrains' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>JetBrains Mono</span>
+                  {font === 'jetbrains' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-2xs uppercase tracking-[0.06em] text-muted-foreground">
+                  {t('userMenu.font.code', 'Code')}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onClick={() => setMonoFont('maple')}
+                  role="menuitemradio"
+                  aria-checked={monoFont === 'maple'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    monoFont === 'maple' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>Maple Mono</span>
+                  {monoFont === 'maple' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setMonoFont('jetbrains')}
+                  role="menuitemradio"
+                  aria-checked={monoFont === 'jetbrains'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    monoFont === 'jetbrains'
+                      ? 'font-medium text-foreground'
+                      : ''
+                  }`}
+                >
+                  <span>JetBrains Mono</span>
+                  {monoFont === 'jetbrains' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setMonoFont('system')}
+                  role="menuitemradio"
+                  aria-checked={monoFont === 'system'}
+                  className={`flex items-center justify-between gap-2 cursor-pointer ${
+                    monoFont === 'system' ? 'font-medium text-foreground' : ''
+                  }`}
+                >
+                  <span>{t('userMenu.font.system', 'System')}</span>
+                  {monoFont === 'system' && (
+                    <Check className="h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
 

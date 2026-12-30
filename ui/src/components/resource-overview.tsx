@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from 'react'
-import type { ObjectMeta } from 'kubernetes-types/meta/v1'
+import { useMemo } from 'react'
+import type { ResourceOverviewProps as PluginResourceOverviewProps } from '@kite-dev/plugin-sdk/ui'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
@@ -9,10 +9,7 @@ import { getEventTime } from '@/lib/k8s'
 import { formatDate } from '@/lib/utils'
 import { useOwnerInfo } from '@/hooks/use-owner-info'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  WorkloadInfoBlock,
-  WorkloadInfoRow,
-} from '@/components/workload-overview-parts'
+import { WorkloadInfoRow } from '@/components/workload-overview-parts'
 
 import {
   CompactEventsCard,
@@ -20,11 +17,11 @@ import {
   MetadataListCard,
 } from './pod-overview-sidebar'
 
-export interface ResourceOverviewField {
-  label: ReactNode
-  value: ReactNode
-  mono?: boolean
-  truncate?: boolean
+interface ResourceOverviewProps extends Omit<
+  PluginResourceOverviewProps,
+  'resource'
+> {
+  resourceType: ResourceType
 }
 
 export function ResourceOverview({
@@ -34,14 +31,8 @@ export function ResourceOverview({
   metadata,
   fields,
   children,
-}: {
-  resourceType: ResourceType
-  name: string
-  namespace?: string
-  metadata?: ObjectMeta
-  fields?: ResourceOverviewField[]
-  children?: ReactNode
-}) {
+  relatedResources,
+}: ResourceOverviewProps) {
   const { t } = useTranslation()
   const labels = metadata?.labels || {}
   const annotations = metadata?.annotations || {}
@@ -50,8 +41,6 @@ export function ResourceOverview({
     name,
     namespace
   )
-  const { data: relatedResources, isLoading: isRelatedLoading } =
-    useRelatedResources(resourceType, name, namespace)
   const sortedEvents = useMemo(() => {
     return (events || []).slice().sort((a, b) => {
       const timeDiff = getEventTime(b).getTime() - getEventTime(a).getTime()
@@ -70,21 +59,21 @@ export function ResourceOverview({
     <div className="@container/resource-overview">
       <div className="grid gap-3 @4xl/resource-overview:grid-cols-3">
         <div className="space-y-3 @4xl/resource-overview:col-span-2">
-          <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-            <CardHeader className="px-3 py-2.5 !pb-2.5">
+          <Card variant="compact">
+            <CardHeader>
               <CardTitle className="text-balance text-sm">
                 {t('common.fields.information')}
               </CardTitle>
             </CardHeader>
-            <CardContent className="px-3 pb-3 pt-1">
+            <CardContent>
               <div className="space-y-3">
-                <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
-                  <WorkloadInfoBlock label={t('common.fields.created')}>
+                <div className="grid gap-x-8 gap-y-2 md:grid-cols-2">
+                  <WorkloadInfoRow label={t('common.fields.created')}>
                     {metadata?.creationTimestamp
                       ? formatDate(metadata.creationTimestamp)
                       : '-'}
-                  </WorkloadInfoBlock>
-                  <WorkloadInfoBlock
+                  </WorkloadInfoRow>
+                  <WorkloadInfoRow
                     label={t('common.fields.owner')}
                     truncate={!!ownerInfo}
                   >
@@ -106,7 +95,7 @@ export function ResourceOverview({
                         {t('common.values.none')}
                       </span>
                     )}
-                  </WorkloadInfoBlock>
+                  </WorkloadInfoRow>
                 </div>
 
                 {fields && fields.length > 0 ? (
@@ -124,18 +113,11 @@ export function ResourceOverview({
                   </div>
                 ) : null}
 
-                {children ? (
-                  <div className="border-t border-border/60 pt-3">
-                    {children}
-                  </div>
-                ) : null}
-
                 <div className="border-t border-border/60 pt-2">
                   <WorkloadInfoRow
                     label={t('common.fields.uid')}
                     mono
                     truncate={false}
-                    compact
                   >
                     <span className="break-all">{metadata?.uid || '-'}</span>
                   </WorkloadInfoRow>
@@ -143,6 +125,7 @@ export function ResourceOverview({
               </div>
             </CardContent>
           </Card>
+          {children}
         </div>
 
         <div className="space-y-3">
@@ -150,10 +133,15 @@ export function ResourceOverview({
             events={sortedEvents}
             isLoading={isEventsLoading}
           />
-          <CompactRelatedResourcesCard
-            resources={relatedResources || []}
-            isLoading={isRelatedLoading}
-          />
+          {relatedResources === undefined ? (
+            <RelatedResourcesCard
+              resourceType={resourceType}
+              name={name}
+              namespace={namespace}
+            />
+          ) : (
+            relatedResources
+          )}
           {Object.keys(labels).length > 0 ? (
             <MetadataListCard title="common.fields.labels" entries={labels} />
           ) : null}
@@ -166,5 +154,20 @@ export function ResourceOverview({
         </div>
       </div>
     </div>
+  )
+}
+
+function RelatedResourcesCard({
+  resourceType,
+  name,
+  namespace,
+}: {
+  resourceType: ResourceType
+  name: string
+  namespace?: string
+}) {
+  const { data, isLoading } = useRelatedResources(resourceType, name, namespace)
+  return (
+    <CompactRelatedResourcesCard resources={data ?? []} isLoading={isLoading} />
   )
 }

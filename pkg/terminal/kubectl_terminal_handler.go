@@ -43,6 +43,10 @@ func (h *KubectlTerminalHandler) HandleKubectlTerminalWebSocket(c *gin.Context) 
 			ws.SendErrorMessage("kubectl terminal is only available to admin users")
 			return
 		}
+		if cs.Impersonate {
+			ws.SendErrorMessage("kubectl terminal is disabled when Kubernetes impersonation is enabled")
+			return
+		}
 
 		setting, err := model.GetGeneralSetting()
 		if err != nil {
@@ -91,7 +95,7 @@ func (h *KubectlTerminalHandler) HandleKubectlTerminalWebSocket(c *gin.Context) 
 		}
 
 		session := kube.NewTerminalSession(cs.K8sClient, ws.Conn, common.AgentPodNamespace, podName, common.KubectlTerminalPodName)
-		if err := session.Start(ctx, "attach"); err != nil {
+		if err := session.Start(ctx, "attach", user.Key()); err != nil {
 			klog.Errorf("Kubectl terminal session error: %v", err)
 		}
 	})

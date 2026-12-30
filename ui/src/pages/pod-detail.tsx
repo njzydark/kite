@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { IconAdjustments, IconBug } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Container, Pod } from 'kubernetes-types/core/v1'
+import { Bug, SlidersHorizontal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import {
   resizePod,
-  updateResource,
+  updateResourceFromYaml,
   useResource,
   useResourcesEvents,
 } from '@/lib/api'
@@ -29,6 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Label } from '@/components/ui/label'
 import { ContainerInfoCard } from '@/components/container-info-card'
 import { ResourceEditor } from '@/components/editors/resource-editor'
@@ -39,14 +40,12 @@ import { PodFileBrowser } from '@/components/pod-file-browser'
 import { PodMonitoring } from '@/components/pod-monitoring'
 import { PodOverview } from '@/components/pod-overview'
 import { RelatedResourcesTable } from '@/components/related-resource-table'
+import { ResourceYaml } from '@/components/resource-yaml'
 import { ContainerSelector } from '@/components/selector/container-selector'
 import { Terminal } from '@/components/terminal'
 import { VolumeTable } from '@/components/volume-table'
 
-import {
-  ResourceDetailShell,
-  type ResourceDetailShellTab,
-} from './resource-detail-shell'
+import { ResourceDetailShell } from './resource-detail-shell'
 
 export function PodDetail(props: { namespace: string; name: string }) {
   const { namespace, name } = props
@@ -100,8 +99,8 @@ export function PodDetail(props: { namespace: string; name: string }) {
     )
   }, [pod, selectedContainerName])
 
-  const handleSaveYaml = async (content: Pod) => {
-    await updateResource('pods', name, namespace, content)
+  const handleSaveYaml = async (content: Pod, original: Pod) => {
+    await updateResourceFromYaml('pods', name, namespace, original, content)
     toast.success(t('common.messages.yamlSaved'))
     await refetch()
   }
@@ -176,164 +175,7 @@ export function PodDetail(props: { namespace: string; name: string }) {
     pod.status?.phase !== 'Succeeded' &&
     pod.status?.phase !== 'Failed' &&
     !pod.metadata?.annotations?.['kubernetes.io/config.mirror']
-  const extraTabs = useMemo<ResourceDetailShellTab<Pod>[]>(
-    () => [
-      {
-        value: 'containers',
-        label: (
-          <>
-            {t('common.tabs.containers')}
-            <Badge variant="secondary">
-              {(pod?.spec?.containers?.length || 0) +
-                (pod?.spec?.initContainers?.length || 0) +
-                (pod?.spec?.ephemeralContainers?.length || 0)}
-            </Badge>
-          </>
-        ),
-        content: (
-          <div className="space-y-4">
-            {pod?.spec?.initContainers &&
-              pod.spec.initContainers.length > 0 && (
-                <Card>
-                  <CardContent className="space-y-3 pt-4">
-                    {pod.spec.initContainers.map((container) => (
-                      <ContainerInfoCard
-                        key={container.name}
-                        container={container}
-                        status={pod.status?.initContainerStatuses?.find(
-                          (s) => s.name === container.name
-                        )}
-                        init
-                      />
-                    ))}
-                  </CardContent>
-                </Card>
-              )}
-            <Card>
-              <CardContent className="space-y-3 pt-4">
-                {pod?.spec?.containers?.map((container) => (
-                  <ContainerInfoCard
-                    key={container.name}
-                    container={container}
-                    status={pod.status?.containerStatuses?.find(
-                      (s) => s.name === container.name
-                    )}
-                  />
-                ))}
-              </CardContent>
-            </Card>
-            {!!pod?.spec?.ephemeralContainers?.length && (
-              <Card>
-                <CardContent className="space-y-3 pt-4">
-                  {pod.spec.ephemeralContainers.map((container) => (
-                    <ContainerInfoCard
-                      key={container.name}
-                      container={container}
-                      status={pod.status?.ephemeralContainerStatuses?.find(
-                        (status) => status.name === container.name
-                      )}
-                      ephemeral
-                    />
-                  ))}
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        ),
-      },
-      {
-        value: 'logs',
-        label: t('common.tabs.logs'),
-        content: (
-          <LogViewer
-            namespace={namespace}
-            podName={name}
-            containers={pod?.spec?.containers}
-            initContainers={pod?.spec?.initContainers}
-            ephemeralContainers={pod?.spec?.ephemeralContainers}
-            selectedContainerName={tabContainerName}
-          />
-        ),
-      },
-      {
-        value: 'terminal',
-        label: t('common.tabs.terminal'),
-        content: (
-          <Terminal
-            namespace={namespace}
-            podName={name}
-            containers={pod?.spec?.containers}
-            initContainers={pod?.spec?.initContainers}
-            ephemeralContainers={pod?.spec?.ephemeralContainers}
-            attachContainerName={attachContainerName}
-            selectedContainerName={tabContainerName}
-          />
-        ),
-      },
-      {
-        value: 'files',
-        label: t('common.tabs.files'),
-        content: (
-          <PodFileBrowser
-            namespace={namespace}
-            podName={name}
-            containers={pod?.spec?.containers}
-            initContainers={pod?.spec?.initContainers}
-          />
-        ),
-      },
-      {
-        value: 'volumes',
-        label: (
-          <>
-            {t('common.tabs.volumes')}
-            {pod?.spec?.volumes && (
-              <Badge variant="secondary">{pod.spec.volumes.length}</Badge>
-            )}
-          </>
-        ),
-        content: (
-          <VolumeTable
-            namespace={namespace}
-            volumes={pod?.spec?.volumes}
-            containers={pod?.spec?.containers}
-            isLoading={isLoading}
-          />
-        ),
-      },
-      {
-        value: 'related',
-        label: t('common.tabs.related'),
-        content: (
-          <RelatedResourcesTable
-            resource="pods"
-            name={name}
-            namespace={namespace}
-          />
-        ),
-      },
-      {
-        value: 'events',
-        label: t('common.tabs.events'),
-        content: (
-          <EventTable resource="pods" name={name} namespace={namespace} />
-        ),
-      },
-      {
-        value: 'monitor',
-        label: t('common.tabs.monitor'),
-        content: (
-          <PodMonitoring
-            namespace={namespace}
-            podName={name}
-            containers={pod?.spec?.containers}
-            initContainers={pod?.spec?.initContainers}
-          />
-        ),
-      },
-    ],
-    [attachContainerName, isLoading, name, namespace, pod, t, tabContainerName]
-  )
+
   return (
     <>
       <ResourceDetailShell
@@ -345,44 +187,208 @@ export function PodDetail(props: { namespace: string; name: string }) {
         isLoading={isLoading}
         error={isError ? podError : null}
         onRefresh={refetch}
-        onSaveYaml={handleSaveYaml}
-        overview={
-          pod ? (
-            <PodOverview
-              pod={pod}
-              namespace={namespace}
-              name={name}
-              events={podEvents}
-              isEventsLoading={isEventsLoading}
-            />
+        tabs={[
+          {
+            value: 'overview',
+            label: t('common.tabs.overview'),
+            content: pod ? (
+              <PodOverview
+                pod={pod}
+                namespace={namespace}
+                name={name}
+                events={podEvents}
+                isEventsLoading={isEventsLoading}
+              />
+            ) : null,
+          },
+          {
+            value: 'containers',
+            label: (
+              <>
+                {t('common.tabs.containers')}
+                <Badge variant="secondary">
+                  {(pod?.spec?.containers?.length || 0) +
+                    (pod?.spec?.initContainers?.length || 0) +
+                    (pod?.spec?.ephemeralContainers?.length || 0)}
+                </Badge>
+              </>
+            ),
+            content: (
+              <div className="space-y-4">
+                {pod?.spec?.initContainers &&
+                  pod.spec.initContainers.length > 0 && (
+                    <Card>
+                      <CardContent className="space-y-3 pt-4">
+                        {pod.spec.initContainers.map((container) => (
+                          <ContainerInfoCard
+                            key={container.name}
+                            container={container}
+                            status={pod.status?.initContainerStatuses?.find(
+                              (s) => s.name === container.name
+                            )}
+                            init
+                          />
+                        ))}
+                      </CardContent>
+                    </Card>
+                  )}
+                <Card>
+                  <CardContent className="space-y-3 pt-4">
+                    {pod?.spec?.containers?.map((container) => (
+                      <ContainerInfoCard
+                        key={container.name}
+                        container={container}
+                        status={pod.status?.containerStatuses?.find(
+                          (s) => s.name === container.name
+                        )}
+                      />
+                    ))}
+                  </CardContent>
+                </Card>
+                {!!pod?.spec?.ephemeralContainers?.length && (
+                  <Card>
+                    <CardContent className="space-y-3 pt-4">
+                      {pod.spec.ephemeralContainers.map((container) => (
+                        <ContainerInfoCard
+                          key={container.name}
+                          container={container}
+                          status={pod.status?.ephemeralContainerStatuses?.find(
+                            (status) => status.name === container.name
+                          )}
+                          ephemeral
+                        />
+                      ))}
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+            ),
+          },
+          {
+            value: 'yaml',
+            label: t('common.tabs.yaml'),
+            content: ({ resource, refreshKey }) => (
+              <ResourceYaml
+                key={refreshKey}
+                value={resource}
+                onSave={handleSaveYaml}
+                fillHeight
+              />
+            ),
+          },
+          {
+            value: 'logs',
+            label: t('common.tabs.logs'),
+            content: (
+              <LogViewer
+                namespace={namespace}
+                podName={name}
+                containers={pod?.spec?.containers}
+                initContainers={pod?.spec?.initContainers}
+                ephemeralContainers={pod?.spec?.ephemeralContainers}
+                selectedContainerName={tabContainerName}
+              />
+            ),
+          },
+          {
+            value: 'terminal',
+            label: t('common.tabs.terminal'),
+            content: (
+              <Terminal
+                namespace={namespace}
+                podName={name}
+                containers={pod?.spec?.containers}
+                initContainers={pod?.spec?.initContainers}
+                ephemeralContainers={pod?.spec?.ephemeralContainers}
+                attachContainerName={attachContainerName}
+                selectedContainerName={tabContainerName}
+              />
+            ),
+          },
+          {
+            value: 'files',
+            label: t('common.tabs.files'),
+            content: (
+              <PodFileBrowser
+                namespace={namespace}
+                podName={name}
+                containers={pod?.spec?.containers}
+                initContainers={pod?.spec?.initContainers}
+              />
+            ),
+          },
+          {
+            value: 'volumes',
+            label: (
+              <>
+                {t('common.tabs.volumes')}
+                {pod?.spec?.volumes && (
+                  <Badge variant="secondary">{pod.spec.volumes.length}</Badge>
+                )}
+              </>
+            ),
+            content: (
+              <VolumeTable
+                namespace={namespace}
+                volumes={pod?.spec?.volumes}
+                containers={pod?.spec?.containers}
+                isLoading={isLoading}
+              />
+            ),
+          },
+          {
+            value: 'related',
+            label: t('common.tabs.related'),
+            content: (
+              <RelatedResourcesTable
+                resource="pods"
+                name={name}
+                namespace={namespace}
+              />
+            ),
+          },
+          {
+            value: 'events',
+            label: t('common.tabs.events'),
+            content: (
+              <EventTable resource="pods" name={name} namespace={namespace} />
+            ),
+          },
+          {
+            value: 'monitor',
+            label: t('common.tabs.monitor'),
+            content: (
+              <PodMonitoring
+                namespace={namespace}
+                podName={name}
+                containers={pod?.spec?.containers}
+                initContainers={pod?.spec?.initContainers}
+              />
+            ),
+          },
+        ]}
+        menuActions={
+          debugAvailable ? (
+            <DropdownMenuItem onSelect={() => setIsDebugDialogOpen(true)}>
+              <Bug />
+              {t('pods.debug')}
+            </DropdownMenuItem>
           ) : null
         }
         headerActions={
           <>
-            {debugAvailable && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsDebugDialogOpen(true)}
-              >
-                <IconBug className="size-4" />
-                {t('pods.debug')}
-              </Button>
-            )}
             {resizeAvailable && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setIsResizeDialogOpen(true)}
               >
-                <IconAdjustments className="w-4 h-4" />
+                <SlidersHorizontal className="w-4 h-4" />
                 {t('pods.resizeResources')}
               </Button>
             )}
           </>
         }
-        preYamlTabs={extraTabs.filter((tab) => tab.value === 'containers')}
-        extraTabs={extraTabs.filter((tab) => tab.value !== 'containers')}
       />
       {isDebugDialogOpen && debugAvailable && (
         <PodDebugDialog

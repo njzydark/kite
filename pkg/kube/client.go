@@ -3,11 +3,17 @@ package kube
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
+	goruntime "runtime"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/zxh326/kite/pkg/clusteragent"
+	"github.com/zxh326/kite/pkg/version"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -17,24 +23,27 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/transport"
+	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
-	metricsv1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
+	metricsv1 "k8s.io/metrics/pkg/apis/metrics/v1"
+	metricsv1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
-	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 var runtimeScheme = runtime.NewScheme()
 
 const (
-	defaultCacheSyncTimeout = 60 * time.Second
-	defaultKubeAPIQPS       = 50
-	defaultKubeAPIBurst     = 100
+	defaultCacheSyncTimeout   = 60 * time.Second
+	defaultKubeAPIQPS         = 50
+	defaultKubeAPIBurst       = 100
+	kubectlLastAppliedAnno    = "kubectl.kubernetes.io/last-applied-configuration"
+	metricsV1FallbackCacheTTL = 5 * time.Minute
 )
 
 // cacheSyncTimeout returns the configured cache sync timeout, overridable via
@@ -78,8 +87,8 @@ func init() {
 	ctrllog.SetLogger(controllerRuntimeLogger(klog.NewKlogr()))
 	_ = scheme.AddToScheme(runtimeScheme)
 	_ = apiextensionsv1.AddToScheme(runtimeScheme)
-	_ = gatewayapiv1.Install(runtimeScheme)
 	_ = metricsv1.AddToScheme(runtimeScheme)
+	_ = metricsv1beta1.AddToScheme(runtimeScheme)
 }
 
 func controllerRuntimeLogger(logger logr.Logger) logr.Logger {
@@ -129,19 +138,129 @@ func (l controllerRuntimeLogSink) WithCallDepth(depth int) logr.LogSink {
 	return l
 }
 
+// ClientOptions configures optional K8sClient initialization behavior.
+type ClientOptions struct {
+	DisableCache bool
+}
+
 // K8sClient holds the Kubernetes client instances
 type K8sClient struct {
 	client.Client
+	APIReader     client.Reader
 	ClientSet     kubernetes.Interface
 	Configuration *rest.Config
 	MetricsClient *metricsclient.Clientset
 	CacheEnabled  bool // true when using controller-runtime informer cache
 
-	cancel context.CancelFunc
+	baseTransport             http.RoundTripper
+	httpTransport             http.RoundTripper
+	done                      <-chan struct{}
+	cancel                    context.CancelFunc
+	metricsV1UnavailableUntil atomic.Int64
+}
+
+// MetricsV1Unavailable reports whether metrics.k8s.io/v1 was recently observed
+// as unavailable on this cluster so callers can skip straight to v1beta1.
+func (c *K8sClient) MetricsV1Unavailable() bool {
+	if c == nil {
+		return false
+	}
+	return time.Now().UnixNano() < c.metricsV1UnavailableUntil.Load()
+}
+
+// MarkMetricsV1Unavailable caches metrics.k8s.io/v1 unavailability briefly to
+// avoid repeated failing probes on v1beta1-only clusters.
+func (c *K8sClient) MarkMetricsV1Unavailable() {
+	if c == nil {
+		return
+	}
+	c.metricsV1UnavailableUntil.Store(time.Now().Add(metricsV1FallbackCacheTTL).UnixNano())
+}
+
+// DirectReader returns an uncached reader when available so callers that need
+// full objects stripped from the informer cache can bypass it.
+func (c *K8sClient) DirectReader() client.Reader {
+	if c.APIReader != nil {
+		return c.APIReader
+	}
+	return c.Client
+}
+
+// impersonationRoundTripper replaces any Impersonate-* headers already on the
+// request with Kite's identity, so caller-supplied headers can never be forwarded
+// and the Cluster Agent transport can trust what remains.
+type impersonationRoundTripper struct {
+	userName string
+	groups   []string
+	next     http.RoundTripper
+}
+
+func (t *impersonationRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(clusteragent.WithTrustedImpersonation(req.Context()))
+	for name := range req.Header {
+		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {
+			req.Header.Del(name)
+		}
+	}
+	req.Header.Set(transport.ImpersonateUserHeader, t.userName)
+	for _, group := range t.groups {
+		req.Header.Add(transport.ImpersonateGroupHeader, group)
+	}
+	return t.next.RoundTrip(req)
+}
+
+// HTTPTransport returns the impersonating RoundTripper of a client derived by ForImpersonation.
+func (c *K8sClient) HTTPTransport() http.RoundTripper {
+	if c == nil {
+		return nil
+	}
+	return c.httpTransport
+}
+
+// ProxyHTTPClient returns an http.Client that reuses the client's shared HTTP
+// transport when available, falling back to rest.HTTPClientFor otherwise.
+func (c *K8sClient) ProxyHTTPClient() (*http.Client, error) {
+	if c == nil || c.Configuration == nil {
+		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	var rt http.RoundTripper
+	if c.httpTransport != nil {
+		rt = c.httpTransport
+	} else if c.baseTransport != nil && isEmptyImpersonationConfig(c.Configuration.Impersonate) {
+		rt = c.baseTransport
+	}
+	if rt != nil {
+		return &http.Client{
+			Transport: rt,
+			Timeout:   c.Configuration.Timeout,
+		}, nil
+	}
+	return rest.HTTPClientFor(rest.CopyConfig(c.Configuration))
+}
+
+func isEmptyImpersonationConfig(cfg rest.ImpersonationConfig) bool {
+	return cfg.UserName == "" && cfg.UID == "" && len(cfg.Groups) == 0 && len(cfg.Extra) == 0
 }
 
 // NewClient creates a K8sClient from a rest.Config
 func NewClient(config *rest.Config) (*K8sClient, error) {
+	return NewClientWithOptions(config, ClientOptions{})
+}
+
+// NewClientWithOptions creates a K8sClient from a rest.Config and ClientOptions.
+func NewClientWithOptions(config *rest.Config, opts ClientOptions) (*K8sClient, error) {
+	return NewClientWithContext(context.Background(), config, opts)
+}
+
+// NewClientWithContext creates a K8sClient from a rest.Config and ClientOptions,
+// using initCtx to cancel initial discovery and cache sync without affecting the
+// client's lifetime after initialization succeeds.
+func NewClientWithContext(initCtx context.Context, config *rest.Config, opts ClientOptions) (*K8sClient, error) {
+	if initCtx == nil {
+		initCtx = context.Background()
+	}
+	config.UserAgent = fmt.Sprintf("kite/%s (%s/%s)", version.Version, goruntime.GOOS, goruntime.GOARCH)
+
 	// Tune QPS/Burst so the initial cache sync LIST on large/remote clusters is
 	// not throttled by the client-go defaults (QPS=5, Burst=10). Values are
 	// overridable via KITE_KUBE_API_QPS and KITE_KUBE_API_BURST. A value
@@ -151,6 +270,13 @@ func NewClient(config *rest.Config) (*K8sClient, error) {
 	}
 	if config.Burst == 0 {
 		config.Burst = kubeAPIBurst()
+	}
+
+	baseCfg := rest.CopyConfig(config)
+	baseCfg.Impersonate = rest.ImpersonationConfig{}
+	baseTransport, err := rest.TransportFor(baseCfg)
+	if err != nil {
+		return nil, err
 	}
 
 	clientset, err := kubernetes.NewForConfig(config)
@@ -164,28 +290,67 @@ func NewClient(config *rest.Config) (*K8sClient, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cacheEnabled := os.Getenv("DISABLE_CACHE") != "true"
+	cacheEnabled := !opts.DisableCache && os.Getenv("DISABLE_CACHE") != "true"
 
 	var c client.Client
-	if !cacheEnabled {
-		c, err = client.New(config, client.Options{
-			Scheme: runtimeScheme,
-		})
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("failed to create client: %w", err)
-		}
-	} else {
-		mgr, err := manager.New(config, manager.Options{
-			Scheme:         runtimeScheme,
-			LeaderElection: false,
-			Metrics: metricsserver.Options{
-				BindAddress: "0", // Disable metrics server
-			},
-			Cache: cache.Options{
-				DefaultWatchErrorHandler: func(ctx context.Context, r *toolscache.Reflector, err error) {
+	var apiReader client.Reader
+	if cacheEnabled {
+		syncCtx, cancelSync := context.WithCancelCause(initCtx)
+		defer cancelSync(nil)
+		stripManagedFields := cache.TransformStripManagedFields()
+		// Start the cache directly so we can stop it before the initial sync completes.
+		runtimeCluster, err := cluster.New(config, func(options *cluster.Options) {
+			options.Scheme = runtimeScheme
+			options.Client.Cache = &client.CacheOptions{
+				DisableFor: []client.Object{
+					&metricsv1.PodMetrics{},
+					&metricsv1.NodeMetrics{},
+					&metricsv1beta1.PodMetrics{},
+					&metricsv1beta1.NodeMetrics{},
+					&corev1.Event{},
 				},
-			},
+			}
+			options.Cache = cache.Options{
+				DefaultTransform: stripManagedFields,
+				ByObject: map[client.Object]cache.ByObject{
+					&apiextensionsv1.CustomResourceDefinition{}: {
+						Transform: func(obj any) (any, error) {
+							obj, err := stripManagedFields(obj)
+							if err != nil {
+								return obj, err
+							}
+							if crd, ok := obj.(*apiextensionsv1.CustomResourceDefinition); ok {
+								delete(crd.Annotations, kubectlLastAppliedAnno)
+								for i := range crd.Spec.Versions {
+									crd.Spec.Versions[i].Schema = nil
+								}
+							}
+							return obj, nil
+						},
+					},
+					&corev1.Secret{}: {
+						Transform: func(obj any) (any, error) {
+							obj, err := stripManagedFields(obj)
+							if err != nil {
+								return obj, err
+							}
+							if secret, ok := obj.(*corev1.Secret); ok {
+								delete(secret.Annotations, kubectlLastAppliedAnno)
+								for k := range secret.Data {
+									secret.Data[k] = nil
+								}
+							}
+							return obj, nil
+						},
+					},
+				},
+				DefaultWatchErrorHandler: func(ctx context.Context, r *toolscache.Reflector, err error) {
+					if errors.IsForbidden(err) {
+						cancelSync(err)
+					}
+					klog.V(2).Infof("informer watch error: %v", err)
+				},
+			}
 		})
 		if err != nil {
 			cancel()
@@ -193,7 +358,7 @@ func NewClient(config *rest.Config) (*K8sClient, error) {
 		}
 
 		// Add field indexer for Pod spec.nodeName to enable efficient querying by node
-		if err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Pod{}, "spec.nodeName", func(rawObj client.Object) []string {
+		if err := runtimeCluster.GetFieldIndexer().IndexField(initCtx, &corev1.Pod{}, "spec.nodeName", func(rawObj client.Object) []string {
 			pod := rawObj.(*corev1.Pod)
 			if pod.Spec.NodeName == "" {
 				return nil
@@ -203,30 +368,131 @@ func NewClient(config *rest.Config) (*K8sClient, error) {
 			cancel()
 			return nil, fmt.Errorf("failed to create field indexer for spec.nodeName: %w", err)
 		}
-		go func() {
-			if err := mgr.Start(ctx); err != nil {
-				fmt.Printf("Error starting manager: %v\n", err)
-			}
-		}()
-		syncCtx, syncCancel := context.WithTimeout(ctx, cacheSyncTimeout())
-		defer syncCancel()
-		if !mgr.GetCache().WaitForCacheSync(syncCtx) {
+		if err := initCtx.Err(); err != nil {
 			cancel()
-			return nil, fmt.Errorf("failed to wait for cache sync (timeout: %s); "+
-				"the cluster may be too large or the API server too slow. "+
-				"Consider increasing KITE_CACHE_SYNC_TIMEOUT or setting DISABLE_CACHE=true", cacheSyncTimeout())
+			return nil, err
 		}
-		c = mgr.GetClient()
+		go func(cacheCtx context.Context) {
+			if err := runtimeCluster.Start(cacheCtx); err != nil {
+				klog.Errorf("Failed to start informer cache: %v", err)
+			}
+		}(ctx)
+		waitCtx, cancelWait := context.WithTimeout(syncCtx, cacheSyncTimeout())
+		defer cancelWait()
+		if runtimeCluster.GetCache().WaitForCacheSync(waitCtx) {
+			c = runtimeCluster.GetClient()
+			apiReader = runtimeCluster.GetAPIReader()
+		} else {
+			cancel()
+			if err := initCtx.Err(); err != nil {
+				return nil, err
+			}
+			if !errors.IsForbidden(context.Cause(waitCtx)) {
+				return nil, fmt.Errorf("failed to wait for cache sync (timeout: %s); "+
+					"the cluster may be too large or the API server too slow. "+
+					"Consider increasing KITE_CACHE_SYNC_TIMEOUT or setting DISABLE_CACHE=true", cacheSyncTimeout())
+			}
+			klog.Warning("Informer access forbidden, disabling cache for this cluster")
+			cacheEnabled = false
+			ctx, cancel = context.WithCancel(context.Background())
+		}
+	}
+	if !cacheEnabled {
+		c, err = client.New(config, client.Options{Scheme: runtimeScheme})
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("failed to create client: %w", err)
+		}
+		apiReader = c
 	}
 
 	return &K8sClient{
 		Client:        c,
+		APIReader:     apiReader,
 		ClientSet:     clientset,
 		Configuration: config,
 		MetricsClient: metricsClient,
 		CacheEnabled:  cacheEnabled,
+		baseTransport: baseTransport,
+		done:          ctx.Done(),
 		cancel:        cancel,
 	}, nil
+}
+
+// ForImpersonation derives an uncached K8sClient that reuses the underlying
+// HTTP transport and RESTMapper while impersonating the given Kubernetes user.
+func (c *K8sClient) ForImpersonation(userName string, groups []string) (*K8sClient, error) {
+	if c == nil || c.Configuration == nil || c.baseTransport == nil {
+		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+
+	// Impersonation is applied by WrapTransport rather than rest.Config.Impersonate:
+	// client-go's impersonating RoundTripper passes requests through untouched when
+	// they already carry an Impersonate-User header.
+	impCfg := rest.CopyConfig(c.Configuration)
+	impCfg.Impersonate = rest.ImpersonationConfig{}
+	originalWrap := impCfg.WrapTransport
+	impCfg.WrapTransport = func(next http.RoundTripper) http.RoundTripper {
+		if originalWrap != nil {
+			next = originalWrap(next)
+		}
+		return &impersonationRoundTripper{userName: userName, groups: groups, next: next}
+	}
+	if impCfg.QPS == 0 {
+		impCfg.QPS = kubeAPIQPS()
+	}
+	if impCfg.Burst == 0 {
+		impCfg.Burst = kubeAPIBurst()
+	}
+	impCfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(impCfg.QPS, impCfg.Burst)
+
+	rt := &impersonationRoundTripper{userName: userName, groups: groups, next: c.baseTransport}
+	httpClient := &http.Client{
+		Transport: rt,
+		Timeout:   impCfg.Timeout,
+	}
+
+	clientset, err := kubernetes.NewForConfigAndClient(impCfg, httpClient)
+	if err != nil {
+		return nil, err
+	}
+
+	metricsClient, err := metricsclient.NewForConfigAndClient(impCfg, httpClient)
+	if err != nil {
+		klog.Warningf("failed to create impersonated metrics client: %v", err)
+	}
+
+	clientOpts := client.Options{
+		Scheme:     runtimeScheme,
+		HTTPClient: httpClient,
+	}
+	if c.Client != nil {
+		clientOpts.Mapper = c.RESTMapper()
+	}
+	runtimeClient, err := client.New(impCfg, clientOpts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create impersonated client: %w", err)
+	}
+
+	derived := &K8sClient{
+		Client:        runtimeClient,
+		APIReader:     runtimeClient,
+		ClientSet:     clientset,
+		Configuration: impCfg,
+		MetricsClient: metricsClient,
+		CacheEnabled:  false,
+		httpTransport: rt,
+		cancel:        func() {},
+	}
+	derived.metricsV1UnavailableUntil.Store(c.metricsV1UnavailableUntil.Load())
+	return derived, nil
+}
+
+func (c *K8sClient) Done() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.done
 }
 
 func (c *K8sClient) Stop(name string) {
@@ -240,6 +506,7 @@ func GetScheme() *runtime.Scheme {
 }
 
 func WaitForResourceDeletion(ctx context.Context, client client.Client, obj client.Object, timeout time.Duration) error {
+	uid := obj.GetUID()
 	key := types.NamespacedName{
 		Namespace: obj.GetNamespace(),
 		Name:      obj.GetName(),
@@ -249,6 +516,8 @@ func WaitForResourceDeletion(ctx context.Context, client client.Client, obj clie
 	timeoutCh := time.After(timeout)
 	for {
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-timeoutCh:
 			return fmt.Errorf("timed out waiting for resource deletion: %s", key)
 		case <-ticker.C:
@@ -257,10 +526,8 @@ func WaitForResourceDeletion(ctx context.Context, client client.Client, obj clie
 					return nil
 				}
 				return fmt.Errorf("failed to get resource: %w", err)
-			} else if obj.GetDeletionTimestamp().IsZero() {
-				// resource still exist, but deletion timestamp is not set
-				// may be created again after deletion
-				// we can consider it successfully deleted.
+			} else if obj.GetUID() != uid {
+				// A replacement with the same name means the original was deleted.
 				return nil
 			}
 		}

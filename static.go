@@ -4,6 +4,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/zxh326/kite/pkg/common"
@@ -13,6 +14,27 @@ import (
 
 //go:embed static
 var staticFiles embed.FS
+
+type neuteredFileSystem struct {
+	fs http.FileSystem
+}
+
+func (nfs neuteredFileSystem) Open(name string) (http.File, error) {
+	f, err := nfs.fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	s, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if s.IsDir() {
+		_ = f.Close()
+		return nil, fs.ErrNotExist
+	}
+	return f, nil
+}
 
 func setupStatic(r *gin.Engine) {
 	base := common.Base
@@ -29,10 +51,15 @@ func setupStatic(r *gin.Engine) {
 
 	assetsGroup := r.Group(base + "/assets")
 	assetsGroup.Use(middleware.StaticCache())
-	assetsGroup.StaticFS("/", http.FS(assetsFS))
+	assetsGroup.StaticFS("/", neuteredFileSystem{fs: http.FS(assetsFS)})
 
 	r.NoRoute(func(c *gin.Context) {
 		path := c.Request.URL.Path
+		if strings.HasPrefix(path, base+"/assets/") {
+			c.Header("Cache-Control", "no-store")
+			c.Status(http.StatusNotFound)
+			return
+		}
 		if len(path) >= len(base)+5 && path[len(base):len(base)+5] == "/api/" {
 			c.JSON(http.StatusNotFound, gin.H{"error": "API endpoint not found"})
 			return
@@ -45,9 +72,6 @@ func setupStatic(r *gin.Engine) {
 		}
 
 		htmlContent := utils.InjectKiteBase(string(content), base)
-		if common.EnableAnalytics {
-			htmlContent = utils.InjectAnalytics(htmlContent)
-		}
 
 		c.Header("Content-Type", "text/html; charset=utf-8")
 		c.String(http.StatusOK, htmlContent)

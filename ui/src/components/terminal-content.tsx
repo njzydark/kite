@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  IconClearAll,
-  IconMaximize,
-  IconMinimize,
-  IconPalette,
-  IconSettings,
-  IconTerminal,
-} from '@tabler/icons-react'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { Container, EphemeralContainer, Pod } from 'kubernetes-types/core/v1'
+import {
+  ListX,
+  Maximize2,
+  Minimize2,
+  Palette,
+  Settings,
+  Terminal as TerminalIcon,
+} from 'lucide-react'
 
 import '@xterm/xterm/css/xterm.css'
 
@@ -21,7 +21,7 @@ import { TERMINAL_THEMES, TerminalTheme } from '@/types/themes'
 import { appendCurrentClusterParam } from '@/lib/current-cluster'
 import { toSimpleContainer } from '@/lib/k8s'
 import { getWebSocketUrl } from '@/lib/subpath'
-import { translateError } from '@/lib/utils'
+import { cn, translateError } from '@/lib/utils'
 import { useCluster } from '@/hooks/use-cluster'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/select'
 
 import { ConnectionIndicator } from './connection-indicator'
+import { useFont } from './font-provider'
 import { NetworkSpeedIndicator } from './network-speed-indicator'
 import { ContainerSelector } from './selector/container-selector'
 import { PodSelector } from './selector/pod-selector'
@@ -100,6 +101,11 @@ export function Terminal({
     }
   )
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const { monoFontFamily } = useFont()
+  const monoFontFamilyRef = useRef(monoFontFamily)
+  monoFontFamilyRef.current = monoFontFamily
+  const fontSizeRef = useRef(fontSize)
+  fontSizeRef.current = fontSize
 
   const terminalRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
@@ -194,6 +200,29 @@ export function Terminal({
     }
   }, [])
 
+  useEffect(() => {
+    let cancelled = false
+    const applyFont = () => {
+      if (cancelled || !xtermRef.current) return
+      xtermRef.current.options.fontFamily = monoFontFamily
+      fitAddonRef.current?.fit()
+    }
+
+    const fontSpec = `${fontSizeRef.current}px ${monoFontFamily}`
+    if (document.fonts?.load && !document.fonts.check(fontSpec)) {
+      void document.fonts
+        .load(fontSpec)
+        .catch(() => undefined)
+        .finally(applyFont)
+    } else {
+      applyFont()
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [monoFontFamily])
+
   // Handle font size change and persist to localStorage
   const handleFontSizeChange = useCallback((size: number) => {
     setFontSize(size)
@@ -275,9 +304,10 @@ export function Terminal({
     if (xtermRef.current) xtermRef.current.dispose()
     if (wsRef.current) wsRef.current.close()
 
+    const initialFontFamily = monoFontFamilyRef.current
     const currentTheme = TERMINAL_THEMES[terminalTheme]
     const terminal = new XTerm({
-      fontFamily: '"Maple Mono", Monaco, Menlo, "Ubuntu Mono", monospace',
+      fontFamily: initialFontFamily,
       fontSize,
       theme: {
         background: currentTheme.background,
@@ -316,6 +346,23 @@ export function Terminal({
     fitAddon.fit()
     xtermRef.current = terminal
     fitAddonRef.current = fitAddon
+
+    let disposed = false
+    const initialFontSpec = `${fontSize}px ${initialFontFamily}`
+    if (document.fonts?.load && !document.fonts.check(initialFontSpec)) {
+      void document.fonts
+        .load(initialFontSpec)
+        .catch(() => undefined)
+        .finally(() => {
+          if (disposed || monoFontFamilyRef.current !== initialFontFamily) {
+            return
+          }
+          // Toggle fontFamily synchronously so xterm remeasures loaded metrics.
+          terminal.options.fontFamily = 'monospace'
+          terminal.options.fontFamily = initialFontFamily
+          fitAddon.fit()
+        })
+    }
 
     // Apply additional styles to prevent scroll bubbling
     if (terminal.element) {
@@ -364,13 +411,17 @@ export function Terminal({
       setNetworkSpeed({ upload: 0, download: 0 })
       if (speedUpdateTimerRef.current)
         clearInterval(speedUpdateTimerRef.current)
-      if (fitAddonRef.current) {
-        const { cols, rows } = fitAddonRef.current.proposeDimensions()!
-        if (cols && rows) {
-          const message = JSON.stringify({ type: 'resize', cols, rows })
-          websocket.send(message)
-          updateNetworkStats(new Blob([message]).size, true)
-        }
+      const prevCols = terminal.cols
+      const prevRows = terminal.rows
+      fitAddonRef.current?.fit()
+      if (terminal.cols === prevCols && terminal.rows === prevRows) {
+        const message = JSON.stringify({
+          type: 'resize',
+          cols: terminal.cols,
+          rows: terminal.rows,
+        })
+        websocket.send(message)
+        updateNetworkStats(new Blob([message]).size, true)
       }
       speedUpdateTimerRef.current = setInterval(() => {
         const now = Date.now()
@@ -451,19 +502,27 @@ export function Terminal({
       }
     })
 
+    terminal.onResize(({ cols, rows }) => {
+      if (websocket.readyState === WebSocket.OPEN) {
+        const message = JSON.stringify({ type: 'resize', cols, rows })
+        websocket.send(message)
+        updateNetworkStats(new Blob([message]).size, true)
+      }
+    })
+
     let resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null
     const handleTerminalResize = () => {
       // Debounce: wait for CSS transition to finish before fitting/resizing
       if (resizeDebounceTimer) clearTimeout(resizeDebounceTimer)
       resizeDebounceTimer = setTimeout(() => {
-        if (!fitAddonRef.current || websocket.readyState !== WebSocket.OPEN) {
+        if (!fitAddonRef.current) {
+          return
+        }
+        const dims = fitAddonRef.current.proposeDimensions()
+        if (!dims?.cols || !dims?.rows) {
           return
         }
         fitAddonRef.current.fit()
-        const { cols, rows } = terminal
-        const message = JSON.stringify({ type: 'resize', cols, rows })
-        websocket.send(message)
-        updateNetworkStats(new Blob([message]).size, true)
       }, 150)
     }
 
@@ -489,7 +548,11 @@ export function Terminal({
     }
 
     return () => {
+      disposed = true
       window.removeEventListener('resize', handleResize)
+      if (resizeDebounceTimer) {
+        clearTimeout(resizeDebounceTimer)
+      }
       if (resizeObserver) {
         resizeObserver.disconnect()
       }
@@ -547,13 +610,18 @@ export function Terminal({
 
   return (
     <Card
-      className={`flex flex-col gap-0 py-2 ${isFullscreen ? 'fixed inset-0 z-50 h-[100dvh]' : 'h-full min-h-0'}`}
+      className={cn(
+        'flex flex-col gap-0 overflow-hidden py-0',
+        isFullscreen
+          ? 'fixed inset-0 z-50 m-0 h-[100dvh] rounded-none'
+          : 'h-full min-h-0'
+      )}
     >
-      <CardHeader>
+      <CardHeader className="block px-3 py-2">
         <div className="flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <CardTitle className="text-lg flex items-center gap-2">
-              <IconTerminal className="h-5 w-5" />
+              <TerminalIcon className="h-5 w-5" />
               Terminal
             </CardTitle>
             <ConnectionIndicator
@@ -596,7 +664,7 @@ export function Terminal({
               title={`Current theme: ${TERMINAL_THEMES[terminalTheme].name} (Ctrl+T to cycle)`}
               className="relative"
             >
-              <IconPalette className="h-4 w-4" />
+              <Palette className="h-4 w-4" />
               <div
                 className="absolute -top-1 -right-1 w-3 h-3 rounded-full border border-gray-400"
                 style={{
@@ -609,7 +677,7 @@ export function Terminal({
             <Popover>
               <PopoverTrigger asChild>
                 <Button variant="outline" size="sm">
-                  <IconSettings className="h-4 w-4" />
+                  <Settings className="h-4 w-4" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-80" align="end">
@@ -738,21 +806,21 @@ export function Terminal({
 
             {/* Clear Terminal */}
             <Button variant="outline" size="sm" onClick={clearTerminal}>
-              <IconClearAll className="h-4 w-4" />
+              <ListX className="h-4 w-4" />
             </Button>
 
             <Button variant="outline" size="sm" onClick={toggleFullscreen}>
               {isFullscreen ? (
-                <IconMinimize className="h-4 w-4" />
+                <Minimize2 className="h-4 w-4" />
               ) : (
-                <IconMaximize className="h-4 w-4" />
+                <Maximize2 className="h-4 w-4" />
               )}
             </Button>
           </div>
         </div>
       </CardHeader>
 
-      <CardContent className="p-0 flex h-full min-h-0">
+      <CardContent className="flex min-h-0 flex-1 p-0">
         {terminalDiv}
       </CardContent>
     </Card>

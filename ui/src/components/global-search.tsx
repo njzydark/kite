@@ -8,15 +8,8 @@ import {
 } from 'react'
 import { useAuth } from '@/contexts/auth-context'
 import { useSidebarConfig } from '@/contexts/sidebar-config-context'
-import {
-  IconLayoutDashboard,
-  IconMoon,
-  IconServer,
-  IconSettings,
-  IconStar,
-  IconStarFilled,
-  IconSun,
-} from '@tabler/icons-react'
+import { PLUGINS_ITEM_ID } from '@/contexts/sidebar-config-defaults'
+import { Moon, Server, Settings, Star, Sun } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 
@@ -45,6 +38,7 @@ import {
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAppearance } from '@/components/appearance-provider'
+import { SidebarItemIcon } from '@/components/sidebar-item-icon'
 
 interface SidebarSearchItem {
   id: string
@@ -69,14 +63,38 @@ interface GlobalSearchProps {
   onOpenChange: (open: boolean) => void
 }
 
+let cachedSearchScope = ''
 let cachedSearchResults: SearchResult[] = []
 const cachedSearchResultsByQuery = new Map<string, SearchResult[]>()
+
+function ensureCacheScope(scopeKey: string) {
+  if (cachedSearchScope !== scopeKey) {
+    cachedSearchScope = scopeKey
+    cachedSearchResults = []
+    cachedSearchResultsByQuery.clear()
+  }
+}
+
+function getCachedSearchResults(scopeKey: string) {
+  ensureCacheScope(scopeKey)
+  return cachedSearchResults
+}
+
+function getCachedQueryResults(scopeKey: string, query: string) {
+  ensureCacheScope(scopeKey)
+  return cachedSearchResultsByQuery.get(normalizeCachedSearchQuery(query))
+}
 
 function normalizeCachedSearchQuery(query: string) {
   return query.trim().toLowerCase()
 }
 
-function cacheSearchResults(query: string, results: SearchResult[]) {
+function cacheSearchResults(
+  scopeKey: string,
+  query: string,
+  results: SearchResult[]
+) {
+  ensureCacheScope(scopeKey)
   const key = normalizeCachedSearchQuery(query)
   if (!key) {
     return
@@ -92,7 +110,8 @@ function cacheSearchResults(query: string, results: SearchResult[]) {
   }
 }
 
-function getCachedPrefixResults(query: string) {
+function getCachedPrefixResults(scopeKey: string, query: string) {
+  ensureCacheScope(scopeKey)
   const key = normalizeCachedSearchQuery(query)
   let bestKey = ''
   let bestResults: SearchResult[] | undefined
@@ -109,16 +128,6 @@ function getCachedPrefixResults(query: string) {
 
 export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
   const { t } = useTranslation()
-  const [query, setQuery] = useState('')
-  const [results, setResults] = useState<SearchResult[]>(
-    () => cachedSearchResults || []
-  )
-  const [lastSearchResults, setLastSearchResults] = useState<SearchResult[]>(
-    () => cachedSearchResults || []
-  )
-  const [isLoading, setIsLoading] = useState(false)
-  const searchRequestIdRef = useRef(0)
-  const mountedRef = useRef(true)
   const navigate = useNavigate()
   const { user } = useAuth()
   const { config, getIconComponent } = useSidebarConfig()
@@ -130,6 +139,33 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     isSwitching,
     isLoading: isClusterLoading,
   } = useCluster()
+  const scopeKey = `${user?.Key?.() || user?.username || user?.id || ''}\0${currentCluster || ''}`
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const prevScopeKeyRef = useRef(scopeKey)
+  const [query, setQuery] = useState('')
+  const [resultsState, setResultsState] = useState<{
+    scopeKey: string
+    items: SearchResult[]
+  }>(() => ({ scopeKey, items: getCachedSearchResults(scopeKey) }))
+  const [lastSearchResultsState, setLastSearchResultsState] = useState<{
+    scopeKey: string
+    items: SearchResult[]
+  }>(() => ({ scopeKey, items: getCachedSearchResults(scopeKey) }))
+  const results = useMemo(
+    () => (resultsState.scopeKey === scopeKey ? resultsState.items : []),
+    [resultsState, scopeKey]
+  )
+  const lastSearchResults = useMemo(
+    () =>
+      lastSearchResultsState.scopeKey === scopeKey
+        ? lastSearchResultsState.items
+        : [],
+    [lastSearchResultsState, scopeKey]
+  )
+  const [isLoading, setIsLoading] = useState(false)
+  const searchRequestIdRef = useRef(0)
+  const mountedRef = useRef(true)
 
   useEffect(() => {
     mountedRef.current = true
@@ -138,6 +174,17 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
       searchRequestIdRef.current += 1
     }
   }, [])
+
+  useEffect(() => {
+    ensureCacheScope(scopeKey)
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey
+      searchRequestIdRef.current += 1
+      setIsLoading(false)
+      setLastSearchResultsState({ scopeKey, items: [] })
+      setResultsState({ scopeKey, items: [] })
+    }
+  }, [scopeKey])
 
   // Simple theme toggle function
   const toggleTheme = useCallback(() => {
@@ -149,24 +196,14 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
   }, [actualTheme, setTheme])
 
   const sidebarItems = useMemo<SidebarSearchItem[]>(() => {
-    const overviewTitle = t('nav.overview')
     const items: SidebarSearchItem[] = [
-      {
-        id: 'sidebar-overview',
-        title: overviewTitle,
-        url: '/',
-        Icon: IconLayoutDashboard,
-        groupLabel: undefined,
-        searchText: `${overviewTitle} overview dashboard /`.toLowerCase(),
-        isPinned: false,
-      },
       ...(user?.isAdmin()
         ? [
             {
               id: 'settings',
               title: t('settings.title', 'Settings'),
               url: '/settings',
-              Icon: IconSettings,
+              Icon: Settings,
               groupLabel: 'Settings',
               searchText:
                 `${t('settings.title', 'Settings')} admin`.toLowerCase(),
@@ -176,7 +213,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               id: 'clusters',
               title: t('settings.tabs.clusters', 'Cluster'),
               url: '/settings?tab=clusters',
-              Icon: IconSettings,
+              Icon: Settings,
               groupLabel: 'Settings',
               searchText:
                 `${t('settings.tabs.clusters', 'Cluster')} settings cluster admin`.toLowerCase(),
@@ -186,7 +223,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               id: 'oauth',
               title: t('settings.tabs.oauth', 'Authentication'),
               url: '/settings?tab=oauth',
-              Icon: IconSettings,
+              Icon: Settings,
               groupLabel: 'Settings',
               searchText:
                 `${t('settings.tabs.oauth', 'Authentication')} settings authentication ldap oauth admin`.toLowerCase(),
@@ -196,7 +233,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               id: 'rbac',
               title: t('settings.tabs.rbac', 'RBAC'),
               url: '/settings?tab=rbac',
-              Icon: IconSettings,
+              Icon: Settings,
               groupLabel: 'Settings',
               searchText:
                 `${t('settings.tabs.rbac', 'RBAC')} settings rbac admin`.toLowerCase(),
@@ -206,7 +243,7 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
               id: 'users',
               title: t('settings.tabs.users', 'User'),
               url: '/settings?tab=users',
-              Icon: IconSettings,
+              Icon: Settings,
               groupLabel: 'Settings',
               searchText:
                 `${t('settings.tabs.users', 'User')} settings user admin`.toLowerCase(),
@@ -231,7 +268,10 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
         .slice()
         .sort((a, b) => a.order - b.order)
         .forEach((item) => {
-          if (item.type === 'apiGroup') {
+          if (
+            item.type === 'apiGroup' ||
+            (item.id === PLUGINS_ITEM_ID && !user?.isAdmin())
+          ) {
             return
           }
           const title = item.titleKey
@@ -249,7 +289,9 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
             id: item.id,
             title,
             url: item.url,
-            Icon,
+            Icon: item.pluginId
+              ? (props) => <SidebarItemIcon item={item} {...props} />
+              : Icon,
             groupLabel,
             searchText: searchTerms,
             isPinned: pinnedItems.has(item.id),
@@ -281,17 +323,22 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
       {
         id: 'toggle-theme',
         label: t('globalSearch.toggleTheme'),
-        icon: actualTheme === 'dark' ? IconSun : IconMoon,
+        icon: actualTheme === 'dark' ? Sun : Moon,
         searchText: 'toggle theme switch mode light dark'.toLocaleLowerCase(),
         onSelect: toggleTheme,
       },
       ...(clusters.length > 1
         ? clusters
-            .filter((cluster) => cluster.name !== currentCluster)
+            .filter(
+              (cluster) =>
+                cluster.name !== currentCluster &&
+                !cluster.syncing &&
+                !cluster.error
+            )
             .map((cluster) => ({
               id: `switch-cluster-${cluster.name}`,
               label: t('globalSearch.switchCluster', { name: cluster.name }),
-              icon: IconServer,
+              icon: Server,
               searchText: `cluster ${cluster.name}`.toLocaleLowerCase(),
               onSelect: () => {
                 if (
@@ -369,18 +416,20 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     const favoriteResults = favorites || []
     const previousResults = lastSearchResults || []
     const isLabelQuery = searchQuery.includes(':') || searchQuery.includes('=')
-    const prefixResults = getCachedPrefixResults(searchQuery)
+    const prefixResults = getCachedPrefixResults(scopeKey, searchQuery)
     if (!searchQuery) {
-      setResults(favoriteResults.length > 0 ? favoriteResults : previousResults)
+      setResultsState({
+        scopeKey,
+        items: favoriteResults.length > 0 ? favoriteResults : previousResults,
+      })
       return
     }
 
     if (isLabelQuery) {
-      setResults(
-        cachedSearchResultsByQuery.get(
-          normalizeCachedSearchQuery(searchQuery)
-        ) || []
-      )
+      setResultsState({
+        scopeKey,
+        items: getCachedQueryResults(scopeKey, searchQuery) || [],
+      })
       return
     }
 
@@ -392,28 +441,48 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
           ? favoriteResults
           : undefined)
 
-    setResults((currentResults) =>
-      filterResults(cachedResults || currentResults, searchQuery)
-    )
-  }, [favorites, filterResults, lastSearchResults, query])
+    setResultsState((currentState) => {
+      const currentResults =
+        currentState.scopeKey === scopeKey ? currentState.items : []
+      return {
+        scopeKey,
+        items: filterResults(cachedResults || currentResults, searchQuery),
+      }
+    })
+  }, [favorites, filterResults, lastSearchResults, query, scopeKey])
 
   const performSearch = useCallback(
-    async (searchQuery: string, requestId: number) => {
+    async (searchQuery: string, requestId: number, requestScopeKey: string) => {
       try {
         const response = await globalSearch(searchQuery, { limit: 10 })
-        if (!mountedRef.current || searchRequestIdRef.current !== requestId) {
+        if (
+          !mountedRef.current ||
+          searchRequestIdRef.current !== requestId ||
+          scopeKeyRef.current !== requestScopeKey
+        ) {
           return
         }
         const nextResults = response.results || []
-        cacheSearchResults(searchQuery, nextResults)
-        setLastSearchResults(nextResults)
-        setResults(nextResults)
+        cacheSearchResults(requestScopeKey, searchQuery, nextResults)
+        setLastSearchResultsState({
+          scopeKey: requestScopeKey,
+          items: nextResults,
+        })
+        setResultsState({ scopeKey: requestScopeKey, items: nextResults })
       } catch (error) {
-        if (mountedRef.current && searchRequestIdRef.current === requestId) {
+        if (
+          mountedRef.current &&
+          searchRequestIdRef.current === requestId &&
+          scopeKeyRef.current === requestScopeKey
+        ) {
           console.error('Search failed:', error)
         }
       } finally {
-        if (mountedRef.current && searchRequestIdRef.current === requestId) {
+        if (
+          mountedRef.current &&
+          searchRequestIdRef.current === requestId &&
+          scopeKeyRef.current === requestScopeKey
+        ) {
           setIsLoading(false)
         }
       }
@@ -434,11 +503,11 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     setIsLoading(true)
 
     const timeoutId = setTimeout(() => {
-      performSearch(searchQuery, requestId)
+      performSearch(searchQuery, requestId, scopeKey)
     }, 100)
 
     return () => clearTimeout(timeoutId)
-  }, [query, performSearch])
+  }, [query, performSearch, scopeKey])
 
   // Handle item selection
   const handleSelect = useCallback(
@@ -463,9 +532,12 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
     if (open && query === '') {
       const favoriteResults = favorites || []
       const previousResults = lastSearchResults || []
-      setResults(favoriteResults.length > 0 ? favoriteResults : previousResults)
+      setResultsState({
+        scopeKey,
+        items: favoriteResults.length > 0 ? favoriteResults : previousResults,
+      })
     }
-  }, [open, query, favorites, lastSearchResults])
+  }, [open, query, favorites, lastSearchResults, scopeKey])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -630,9 +702,9 @@ export function GlobalSearch({ open, onOpenChange }: GlobalSearchProps) {
                         className="p-1 hover:bg-accent rounded transition-colors z-10 relative"
                       >
                         {isFav ? (
-                          <IconStarFilled className="h-3 w-3 text-yellow-500" />
+                          <Star className="h-3 w-3 fill-current text-yellow-500" />
                         ) : (
-                          <IconStar className="h-3 w-3 text-muted-foreground opacity-50" />
+                          <Star className="h-3 w-3 text-muted-foreground opacity-50" />
                         )}
                       </button>
                     </CommandItem>

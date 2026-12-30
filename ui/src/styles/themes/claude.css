@@ -11,7 +11,7 @@
   --secondary: rgb(233, 230, 220);
   --secondary-foreground: rgb(83, 81, 70);
   --muted: rgb(237, 233, 222);
-  --muted-foreground: rgb(131, 130, 125);
+  --muted-foreground: rgb(115, 114, 109);
   --accent: rgb(233, 230, 220);
   --accent-foreground: rgb(40, 38, 27);
   --destructive: rgb(20, 20, 19);
@@ -51,7 +51,6 @@
   --shadow-xl:
     0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 8px 10px -1px hsl(0 0% 0% / 0.1);
   --shadow-2xl: 0 1px 3px 0px hsl(0 0% 0% / 0.25);
-  --tracking-normal: 0em;
   --spacing: 0.25rem;
 }
 
@@ -86,8 +85,8 @@
   --sidebar-primary-foreground: rgb(251, 251, 251);
   --sidebar-accent: rgb(15, 15, 14);
   --sidebar-accent-foreground: rgb(195, 192, 182);
-  --sidebar-border: rgb(235, 235, 235);
-  --sidebar-ring: rgb(181, 181, 181);
+  --sidebar-border: rgb(62, 62, 56);
+  --sidebar-ring: rgb(217, 119, 87);
   --radius: 0.5rem;
   --shadow-x: 0;
   --shadow-y: 1px;

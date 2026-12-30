@@ -23,7 +23,7 @@ const maxAuthTokenCookieValueLength = 3800
 
 func NewOAuthManager() *OAuthManager {
 	return &OAuthManager{
-		jwtSecret: common.JwtSecret,
+		jwtSecret: common.GetJWTSecret(),
 	}
 }
 
@@ -98,8 +98,9 @@ func (om *OAuthManager) GenerateJWT(user *model.User, refreshToken string) (stri
 	}
 	if len(tokenString) > maxAuthTokenCookieValueLength {
 		claims.RefreshToken = "" // Drop refresh token from JWT if it exceeds size limits
+		return om.signJWT(claims)
 	}
-	return om.signJWT(claims)
+	return tokenString, nil
 }
 
 func (om *OAuthManager) signJWT(claims Claims) (string, error) {
@@ -148,6 +149,12 @@ func (om *OAuthManager) RefreshJWT(c *gin.Context, tokenString string) (string, 
 	}
 
 	if !time.Now().After(claims.ExpiresAt.Time) {
+		if model.DB != nil {
+			existingUser, err := model.GetUserByIDCached(uint64(claims.UserID))
+			if err != nil || !existingUser.Enabled {
+				return "", fmt.Errorf("user not found or disabled")
+			}
+		}
 		user := &model.User{
 			Model: model.Model{
 				ID: claims.UserID,
@@ -160,7 +167,17 @@ func (om *OAuthManager) RefreshJWT(c *gin.Context, tokenString string) (string, 
 	}
 
 	if claims.RefreshToken != "" {
-		provider, err := om.GetProvider(c, claims.Provider)
+		providerName := claims.Provider
+		if model.DB != nil {
+			existingUser, err := model.GetUserByID(uint64(claims.UserID))
+			if err != nil || !existingUser.Enabled {
+				return "", fmt.Errorf("user not found or disabled")
+			}
+			if existingUser.Provider != "" {
+				providerName = existingUser.Provider
+			}
+		}
+		provider, err := om.GetProvider(c, providerName)
 		if err != nil {
 			return "", err
 		}
@@ -176,6 +193,20 @@ func (om *OAuthManager) RefreshJWT(c *gin.Context, tokenString string) (string, 
 			return "", err
 		}
 		user.ID = claims.UserID
+		if model.DB != nil {
+			name := user.Name
+			if runes := []rune(name); len(runes) > 100 {
+				name = string(runes[:100])
+			}
+			if err := model.DB.Model(&model.User{}).Where("id = ?", claims.UserID).Updates(map[string]any{
+				"oidc_groups": user.OIDCGroups,
+				"name":        name,
+				"avatar_url":  user.AvatarURL,
+			}).Error; err != nil {
+				return "", fmt.Errorf("failed to persist refreshed user info: %w", err)
+			}
+			model.InvalidateUserCache(uint64(claims.UserID))
+		}
 
 		// Generate new JWT with refreshed token
 		newRefreshToken := tokenResp.RefreshToken

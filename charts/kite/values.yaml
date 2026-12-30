@@ -36,7 +36,7 @@ debug: false
 # External Host for the application
 # Used in generate OAuth redirect URLs
 # Leave empty to obtain from request headers
-# Example: https://kite.zzde.me
+# Example: https://kitehq.dev
 host: ""
 
 # Authenticated web access to Service/Pod ports. Uses host, or infers HTTPS HOST
@@ -61,8 +61,8 @@ anonymousUserEnabled: false
 jwtSecret: ""
 
 # This is the key used for encrypting sensitive data
-# Change this in production
-# Ignored if using existingSecret
+# WARNING: Change this in production or use secret.existingSecret.
+# Using the default key exposes stored cluster credentials and secrets to unauthorized decryption.
 encryptKey: "kite-default-encryption-key-change-in-production"
 
 # Secret handling
@@ -119,6 +119,24 @@ db:
     # Additional sqlite database connection options
     # Example: "_journal_mode=WAL&_busy_timeout=5000"
     options: ""
+
+# Plugin files can share SQLite's volume at /data.
+plugins:
+  # Plugin directory inside the container (PLUGIN_DIR).
+  directory: /data/plugins
+  # Keep disabled to reuse SQLite's volume; enable for a separate plugin PVC.
+  # Without persistent storage, Pod recreation loses plugin files. Official
+  # plugins are downloaded again; manually uploaded plugins must be re-uploaded.
+  # Automatic downloads also require the installation records in the database.
+  persistence:
+    enabled: false
+    # Use an existing PVC instead of creating one when persistence is enabled.
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+
 extraEnvs:
   # - name: "EXAMPLE_ENV"
   #   value: "example_value"
@@ -174,6 +192,9 @@ config:
   #     default: true
   #   - name: in-cluster
   #     inCluster: true
+  #     impersonate: false
+  #     impersonateUsernamePrefix: "" # e.g. "oidc:"
+  #     impersonateGroupsPrefix: ""   # e.g. "oidc:"
   #
   # OAuth provider configurations
   # oauth:
@@ -192,6 +213,15 @@ config:
   #   bindPassword: "secret"
   #   userBaseDn: "ou=users,dc=example,dc=com"
   #   groupBaseDn: "ou=groups,dc=example,dc=com"
+  #
+  # AI assistant configuration
+  # ai:
+  #   enabled: true
+  #   provider: openai # openai or anthropic
+  #   model: gpt-4o-mini
+  #   apiKey: "${AI_API_KEY}" # Inject from a Secret using extraEnvs
+  #   baseUrl: "https://api.openai.com/v1"
+  #   maxTokens: 16384
   #
   # RBAC configuration (roles and role mappings)
   # rbac:
@@ -252,8 +282,26 @@ securityContext:
 service:
   # This sets the service type more information can be found here: https://kubernetes.io/docs/concepts/services-networking/service/#publishing-services-service-types
   type: ClusterIP
+  annotations: {}
+  labels: {}
   # This sets the ports more information can be found here: https://kubernetes.io/docs/concepts/services-networking/service/#field-spec-ports
   port: 8080
+  # If enabled, the service will be configured to support both IPv4 and IPv6.
+  ipDualStack:
+    enabled: false
+    # ipFamilies can be one or both of "IPv4" and "IPv6"; the first entry is the primary family.
+    # Leave empty to use the cluster default order. The primary family cannot be changed on an existing Service.
+    ipFamilies: []
+    # ipFamilyPolicy can be one of "SingleStack", "PreferDualStack", or "RequireDualStack".
+    ipFamilyPolicy: "PreferDualStack"
+
+# Serve HTTPS directly from Kite (e.g. for re-encryption behind a reverse proxy).
+# Liveness/readiness probes are switched to HTTPS automatically.
+tls:
+  enabled: false
+  # Name of a kubernetes.io/tls Secret containing tls.crt and tls.key (e.g. created by cert-manager).
+  # Certificate changes are reloaded automatically on new TLS handshakes.
+  secretName: ""
 
 # This block is for setting up the ingress for more information can be found here: https://kubernetes.io/docs/concepts/services-networking/ingress/
 ingress:
@@ -261,13 +309,13 @@ ingress:
   className: "nginx"
   annotations: {}
   hosts:
-    - host: kite.zzde.me
+    - host: kitehq.dev
       paths:
         - path: /
           pathType: ImplementationSpecific
   # tls:
   #  - hosts:
-  #      - kite.zzde.me
+  #      - kitehq.dev
 
 # Gateway API resources for exposing Kite
 # Requires Gateway API CRDs to be installed in the cluster
@@ -324,7 +372,8 @@ gateway:
                 type: PathPrefix
                 value: /
           timeouts:
-            request: "120s"
+            # "0s" disables the total request timeout for long-lived SSE streams.
+            request: "0s"
     # Example: additional route for different hostname/path
     # - name: kite-api
     #   annotations: {}

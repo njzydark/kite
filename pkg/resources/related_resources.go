@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -22,8 +23,8 @@ import (
 	policyv1beta1 "k8s.io/api/policy/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 func discoverServices(ctx context.Context, k8sClient *kube.K8sClient, namespace string, selector *metav1.LabelSelector) ([]common.RelatedResource, error) {
@@ -98,7 +99,7 @@ func discoverConfigs(namespace string, podSpec *corev1.PodTemplateSpec) []common
 	secretSet := make(map[string]struct{})
 	pvcSet := make(map[string]struct{})
 
-	for _, container := range podSpec.Spec.Containers {
+	for _, container := range slices.Concat(podSpec.Spec.Containers, podSpec.Spec.InitContainers) {
 		for _, envVar := range container.Env {
 			if envVar.ValueFrom != nil && envVar.ValueFrom.ConfigMapKeyRef != nil {
 				configMapSet[envVar.ValueFrom.ConfigMapKeyRef.Name] = struct{}{}
@@ -126,6 +127,17 @@ func discoverConfigs(namespace string, podSpec *corev1.PodTemplateSpec) []common
 		}
 		if volume.PersistentVolumeClaim != nil {
 			pvcSet[volume.PersistentVolumeClaim.ClaimName] = struct{}{}
+		}
+		// Every pod gets an injected kube-api-access-* volume; listing its kube-root-ca.crt is noise.
+		if volume.Projected != nil && !strings.HasPrefix(volume.Name, "kube-api-access-") {
+			for _, source := range volume.Projected.Sources {
+				if source.ConfigMap != nil {
+					configMapSet[source.ConfigMap.Name] = struct{}{}
+				}
+				if source.Secret != nil {
+					secretSet[source.Secret.Name] = struct{}{}
+				}
+			}
 		}
 	}
 
@@ -156,44 +168,9 @@ func discoverConfigs(namespace string, podSpec *corev1.PodTemplateSpec) []common
 }
 
 func checkInUsedConfigs(spec *corev1.PodTemplateSpec, name string, resourceType string) bool {
-	if spec == nil {
-		return false
-	}
-
-	containers := spec.Spec.Containers
-	containers = append(containers, spec.Spec.InitContainers...)
-	for _, container := range containers {
-		for _, envVar := range container.Env {
-			if envVar.ValueFrom != nil {
-				if resourceType == string(common.ConfigMaps) && envVar.ValueFrom.ConfigMapKeyRef != nil && envVar.ValueFrom.ConfigMapKeyRef.Name == name {
-					return true
-				}
-				if resourceType == string(common.Secrets) && envVar.ValueFrom.SecretKeyRef != nil && envVar.ValueFrom.SecretKeyRef.Name == name {
-					return true
-				}
-			}
-		}
-		for _, envFrom := range container.EnvFrom {
-			if resourceType == string(common.ConfigMaps) && envFrom.ConfigMapRef != nil && envFrom.ConfigMapRef.Name == name {
-				return true
-			}
-			if resourceType == string(common.Secrets) && envFrom.SecretRef != nil && envFrom.SecretRef.Name == name {
-				return true
-			}
-		}
-	}
-	for _, volume := range spec.Spec.Volumes {
-		if resourceType == string(common.ConfigMaps) && volume.ConfigMap != nil && volume.ConfigMap.Name == name {
-			return true
-		}
-		if resourceType == string(common.Secrets) && volume.Secret != nil && volume.Secret.SecretName == name {
-			return true
-		}
-		if resourceType == string(common.PersistentVolumeClaims) && volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == name {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(discoverConfigs("", spec), func(related common.RelatedResource) bool {
+		return related.Type == resourceType && related.Name == name
+	})
 }
 
 // discoveryWorkloads finds Deployments, StatefulSets and DaemonSets that
@@ -310,10 +287,6 @@ func discoverPodsByPodDisruptionBudgetV1Beta1(ctx context.Context, k8sClient *ku
 }
 
 func discoverPodDisruptionBudgetsByPod(ctx context.Context, k8sClient *kube.K8sClient, namespace string, podLabels map[string]string) ([]common.RelatedResource, error) {
-	if len(podLabels) == 0 {
-		return []common.RelatedResource{}, nil
-	}
-
 	var pdbList policyv1.PodDisruptionBudgetList
 	if err := k8sClient.List(ctx, &pdbList, client.InNamespace(namespace)); err == nil {
 		return matchingPodDisruptionBudgetsByPod(pdbList.Items, podLabels), nil
@@ -410,10 +383,13 @@ func getPersistentVolumeClaimRelatedResources(pvc *corev1.PersistentVolumeClaim)
 			Name: *pvc.Spec.StorageClassName,
 		})
 	}
-	return append(result, common.RelatedResource{
-		Type: string(common.PersistentVolumes),
-		Name: pvc.Spec.VolumeName,
-	})
+	if pvc.Spec.VolumeName != "" {
+		result = append(result, common.RelatedResource{
+			Type: string(common.PersistentVolumes),
+			Name: pvc.Spec.VolumeName,
+		})
+	}
+	return result
 }
 
 func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific discovery is intentionally centralized
@@ -469,12 +445,10 @@ func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific
 			}
 			result = append(result, workloads...)
 		}
-	case *gatewayapiv1.HTTPRoute:
-		result = getHTTPRouteRelatedResouces(res, namespace)
 	case *autoscalingv2.HorizontalPodAutoscaler:
-		result = getAutoScalingRelatedResources(res, namespace)
+		result = getScaleTargetRelatedResources(cs.K8sClient, res.Spec.ScaleTargetRef.Kind, res.Spec.ScaleTargetRef.APIVersion, res.Spec.ScaleTargetRef.Name, namespace)
 	case *autoscalingv1.HorizontalPodAutoscaler:
-		result = getScaleTargetRelatedResources(res.Spec.ScaleTargetRef.Kind, res.Spec.ScaleTargetRef.APIVersion, res.Spec.ScaleTargetRef.Name, namespace)
+		result = getScaleTargetRelatedResources(cs.K8sClient, res.Spec.ScaleTargetRef.Kind, res.Spec.ScaleTargetRef.APIVersion, res.Spec.ScaleTargetRef.Name, namespace)
 	case *v1.Ingress:
 		services := discoverIngressServices(namespace, res)
 		result = append(result, services...)
@@ -488,7 +462,7 @@ func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific
 		}
 	}
 
-	if podSpec != nil && selector != nil {
+	if podSpec != nil {
 		// discoverServices (I/O) and discoverConfigs (CPU-only) are independent;
 		// run them in parallel so the I/O overlaps with the CPU work.
 		g, gctx := errgroup.WithContext(ctx)
@@ -527,7 +501,7 @@ func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific
 				if len(rs.OwnerReferences) > 0 {
 					for _, rsOwner := range rs.OwnerReferences {
 						result = append(result, common.RelatedResource{
-							Type:       strings.ToLower(rsOwner.Kind) + "s",
+							Type:       resolveResourcePlural(cs.K8sClient, rsOwner.APIVersion, rsOwner.Kind),
 							Name:       rsOwner.Name,
 							Namespace:  v.GetNamespace(),
 							APIVersion: rsOwner.APIVersion,
@@ -536,7 +510,7 @@ func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific
 				}
 			}
 			result = append(result, common.RelatedResource{
-				Type:       strings.ToLower(owner.Kind) + "s",
+				Type:       resolveResourcePlural(cs.K8sClient, owner.APIVersion, owner.Kind),
 				Name:       owner.Name,
 				Namespace:  v.GetNamespace(),
 				APIVersion: owner.APIVersion,
@@ -563,78 +537,29 @@ func GetRelatedResources(c *gin.Context) { //nolint:gocyclo // resource-specific
 	c.JSON(http.StatusOK, filtered)
 }
 
-func getHTTPRouteRelatedResouces(res *gatewayapiv1.HTTPRoute, namespace string) []common.RelatedResource {
-	var result []common.RelatedResource
-	for _, parentRef := range res.Spec.ParentRefs {
-		var parentResourceType string
-		if parentRef.Kind != nil && *parentRef.Kind != "" {
-			parentResourceType = strings.ToLower(string(*parentRef.Kind)) + "s"
-		} else {
-			parentResourceType = string(common.Gateways)
-		}
-		result = append(result, common.RelatedResource{
-			Type:       parentResourceType,
-			Name:       string(parentRef.Name),
-			APIVersion: gatewayReferenceAPIVersion(parentRef.Group, gatewayapiv1.GroupVersion.String()),
-			Namespace: func() string {
-				if parentRef.Namespace != nil && *parentRef.Namespace != "" {
-					return string(*parentRef.Namespace)
-				}
-				return namespace
-			}(),
-		})
-	}
-
-	for _, rule := range res.Spec.Rules {
-		for _, backend := range rule.BackendRefs {
-			var backendType, defaultAPIVersion string
-			if backend.Kind != nil && *backend.Kind != "" {
-				backendType = strings.ToLower(string(*backend.Kind)) + "s"
-			} else {
-				backendType = string(common.Services)
+func resolveResourcePlural(k8sClient *kube.K8sClient, apiVersion, kind string) string {
+	if k8sClient != nil && k8sClient.Client != nil && k8sClient.RESTMapper() != nil {
+		if gv, err := schema.ParseGroupVersion(apiVersion); err == nil {
+			if mapping, err := k8sClient.RESTMapper().RESTMapping(schema.GroupKind{Group: gv.Group, Kind: kind}, gv.Version); err == nil && mapping.Resource.Resource != "" {
+				return mapping.Resource.Resource
 			}
-			if backendType == string(common.Services) {
-				defaultAPIVersion = corev1.SchemeGroupVersion.String()
-			}
-			result = append(result, common.RelatedResource{
-				Type: backendType,
-				Name: string(backend.Name),
-				Namespace: func() string {
-					if backend.Namespace != nil && *backend.Namespace != "" {
-						return string(*backend.Namespace)
-					}
-					return namespace
-				}(),
-				APIVersion: gatewayReferenceAPIVersion(backend.Group, defaultAPIVersion),
-			})
 		}
 	}
-	return result
-}
-
-func gatewayReferenceAPIVersion(group *gatewayapiv1.Group, defaultAPIVersion string) string {
-	if group == nil {
-		return defaultAPIVersion
+	if resourceMeta := common.LookupResource(kind); resourceMeta != nil {
+		return string(resourceMeta.Plural)
 	}
-	groupName := string(*group)
-	if groupName == "" {
-		return corev1.SchemeGroupVersion.String()
-	}
-	if groupName == gatewayapiv1.GroupVersion.Group {
-		return gatewayapiv1.GroupVersion.String()
-	}
-	return groupName + "/" + gatewayapiv1.GroupVersion.Version
+	return strings.ToLower(kind) + "s"
 }
 
 func getAutoScalingRelatedResources(res *autoscalingv2.HorizontalPodAutoscaler, namespace string) []common.RelatedResource {
 	scaleTarget := res.Spec.ScaleTargetRef
-	return getScaleTargetRelatedResources(scaleTarget.Kind, scaleTarget.APIVersion, scaleTarget.Name, namespace)
+	return getScaleTargetRelatedResources(nil, scaleTarget.Kind, scaleTarget.APIVersion, scaleTarget.Name, namespace)
 }
 
-func getScaleTargetRelatedResources(kind, apiVersion, name, namespace string) []common.RelatedResource {
+func getScaleTargetRelatedResources(k8sClient *kube.K8sClient, kind, apiVersion, name, namespace string) []common.RelatedResource {
 	var result []common.RelatedResource
 	result = append(result, common.RelatedResource{
-		Type:       strings.ToLower(kind) + "s",
+		Type:       resolveResourcePlural(k8sClient, apiVersion, kind),
 		APIVersion: apiVersion,
 		Name:       name,
 		Namespace:  namespace,

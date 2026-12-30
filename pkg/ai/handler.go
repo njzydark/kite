@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/zxh326/kite/pkg/cluster"
@@ -36,20 +38,30 @@ func HandleChat(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No cluster selected"})
 		return
 	}
+	if modelOverride := strings.TrimSpace(req.Model); modelOverride != "" {
+		cfg.Model = modelOverride
+	}
 	agent, err := NewAgent(clientSet, cfg)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to create AI agent: %v", err)})
 		return
 	}
+	agent.effort = normalizeEffort(req.Effort)
 
-	sendEvent := prepareSSE(c)
+	sendEvent, stopKeepalive := prepareSSE(c)
+	defer stopKeepalive()
+
 	agent.ProcessChat(c, &req, sendEvent)
+
+	stopKeepalive()
 	sendEvent(AgentEvent{Type: "done", Data: struct{}{}})
 }
 
 type ContinueRequest struct {
 	SessionID string                 `json:"sessionId"`
 	Action    string                 `json:"action"`
+	Model     string                 `json:"model,omitempty"`
+	Effort    string                 `json:"effort,omitempty"`
 	Values    map[string]interface{} `json:"values,omitempty"`
 }
 
@@ -75,8 +87,8 @@ func HandleContinue(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "sessionId is required"})
 		return
 	}
-	if req.Action != continuationConfirm && req.Action != continuationSubmit && req.Action != continuationDeny {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "action must be confirm, submit, or deny"})
+	if req.Action != continuationConfirm && req.Action != continuationConfirmAll && req.Action != continuationSubmit && req.Action != continuationDeny {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "action must be confirm, confirm_all, submit, or deny"})
 		return
 	}
 
@@ -85,27 +97,82 @@ func HandleContinue(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No cluster selected"})
 		return
 	}
+	if modelOverride := strings.TrimSpace(req.Model); modelOverride != "" {
+		cfg.Model = modelOverride
+	}
 	agent, err := NewAgent(clientSet, cfg)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to create AI agent: %v", err)})
 		return
 	}
+	agent.effort = normalizeEffort(req.Effort)
 
-	sendEvent := prepareSSE(c)
+	sendEvent, stopKeepalive := prepareSSE(c)
+	defer stopKeepalive()
+
 	if err := agent.ContinuePending(c, req.SessionID, req.Action, req.Values, sendEvent); err != nil {
 		sendEvent(AgentEvent{Type: "error", Data: ErrorEvent{Message: err.Error()}})
 	}
+
+	stopKeepalive()
 	sendEvent(AgentEvent{Type: "done", Data: struct{}{}})
 }
 
-func prepareSSE(c *gin.Context) func(AgentEvent) {
+const sseKeepaliveInterval = 20 * time.Second
+
+func prepareSSE(c *gin.Context) (send func(AgentEvent), stop func()) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
-	return func(event AgentEvent) {
-		_, _ = fmt.Fprint(c.Writer, MarshalSSEEvent(event))
-		c.Writer.Flush()
+
+	w := c.Writer
+	ctxDone := c.Request.Context().Done()
+
+	var mu sync.Mutex
+	send = func(event AgentEvent) {
+		data := MarshalSSEEvent(event)
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = fmt.Fprint(w, data)
+		w.Flush()
+	}
+
+	done := make(chan struct{})
+	var once sync.Once
+	ticker := time.NewTicker(sseKeepaliveInterval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctxDone:
+				return
+			case <-ticker.C:
+				mu.Lock()
+				select {
+				case <-done:
+					mu.Unlock()
+					return
+				default:
+				}
+				_, err := fmt.Fprint(w, ": keepalive\n\n")
+				w.Flush()
+				mu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	return send, func() {
+		once.Do(func() {
+			mu.Lock()
+			close(done)
+			mu.Unlock()
+		})
 	}
 }
 

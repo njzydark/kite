@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -112,6 +113,7 @@ func TestK8sProxyTransportRoundTrip(t *testing.T) {
 		apiServerURL: "https://apiserver.example.com",
 		namespace:    "monitoring",
 		svcName:      "prometheus",
+		scheme:       "https",
 		port:         "443",
 	}
 
@@ -135,8 +137,8 @@ func TestK8sProxyTransportRoundTrip(t *testing.T) {
 	if gotHost != "apiserver.example.com" {
 		t.Fatalf("host = %q, want %q", gotHost, "apiserver.example.com")
 	}
-	if gotPath != "/api/v1/namespaces/monitoring/services/prometheus:443/proxy/api/v1/query" {
-		t.Fatalf("path = %q, want %q", gotPath, "/api/v1/namespaces/monitoring/services/prometheus:443/proxy/api/v1/query")
+	if gotPath != "/api/v1/namespaces/monitoring/services/https:prometheus:443/proxy/api/v1/query" {
+		t.Fatalf("path = %q, want %q", gotPath, "/api/v1/namespaces/monitoring/services/https:prometheus:443/proxy/api/v1/query")
 	}
 }
 
@@ -165,7 +167,7 @@ func TestDiscoveryPrometheusURL(t *testing.T) {
 				Build(),
 		}
 
-		got := discoveryPrometheusURL(kc)
+		got := discoveryPrometheusURL(context.Background(), kc)
 		want := "http://prometheus.monitoring.svc.cluster.local:9090"
 		if got != want {
 			t.Fatalf("discoveryPrometheusURL() = %q, want %q", got, want)
@@ -196,7 +198,7 @@ func TestDiscoveryPrometheusURL(t *testing.T) {
 				Build(),
 		}
 
-		got := discoveryPrometheusURL(kc)
+		got := discoveryPrometheusURL(context.Background(), kc)
 		want := "http://vmsingle.monitoring.svc.cluster.local:8428"
 		if got != want {
 			t.Fatalf("discoveryPrometheusURL() = %q, want %q", got, want)
@@ -227,7 +229,7 @@ func TestDiscoveryPrometheusURL(t *testing.T) {
 				Build(),
 		}
 
-		got := discoveryPrometheusURL(kc)
+		got := discoveryPrometheusURL(context.Background(), kc)
 		want := "http://vmsingle.monitoring.svc.cluster.local:8429"
 		if got != want {
 			t.Fatalf("discoveryPrometheusURL() = %q, want %q", got, want)
@@ -238,8 +240,7 @@ func TestDiscoveryPrometheusURL(t *testing.T) {
 func TestGetClientSet(t *testing.T) {
 	t.Run("returns error when no clusters exist", func(t *testing.T) {
 		cm := &ClusterManager{
-			clusters: map[string]*ClientSet{},
-			errors:   map[string]string{},
+			clusters: map[string]*clusterState{},
 		}
 
 		_, err := cm.GetClientSet("")
@@ -251,11 +252,10 @@ func TestGetClientSet(t *testing.T) {
 	t.Run("returns default cluster when set", func(t *testing.T) {
 		expected := &ClientSet{Name: "default"}
 		cm := &ClusterManager{
-			clusters: map[string]*ClientSet{
-				"default": expected,
-				"other":   {Name: "other"},
+			clusters: map[string]*clusterState{
+				"default": {client: expected},
+				"other":   {client: &ClientSet{Name: "other"}},
 			},
-			errors:         map[string]string{},
 			defaultContext: "default",
 		}
 
@@ -271,10 +271,9 @@ func TestGetClientSet(t *testing.T) {
 	t.Run("falls back to first cluster when default context is empty", func(t *testing.T) {
 		expected := &ClientSet{Name: "first"}
 		cm := &ClusterManager{
-			clusters: map[string]*ClientSet{
-				"first": expected,
+			clusters: map[string]*clusterState{
+				"first": {client: expected},
 			},
-			errors: map[string]string{},
 		}
 
 		got, err := cm.GetClientSet("")
@@ -289,10 +288,9 @@ func TestGetClientSet(t *testing.T) {
 	t.Run("returns named cluster", func(t *testing.T) {
 		expected := &ClientSet{Name: "target"}
 		cm := &ClusterManager{
-			clusters: map[string]*ClientSet{
-				"target": expected,
+			clusters: map[string]*clusterState{
+				"target": {client: expected},
 			},
-			errors: map[string]string{},
 		}
 
 		got, err := cm.GetClientSet("target")
@@ -306,10 +304,9 @@ func TestGetClientSet(t *testing.T) {
 
 	t.Run("returns error for missing cluster", func(t *testing.T) {
 		cm := &ClusterManager{
-			clusters: map[string]*ClientSet{
-				"target": {Name: "target"},
+			clusters: map[string]*clusterState{
+				"target": {client: &ClientSet{Name: "target"}},
 			},
-			errors: map[string]string{},
 		}
 
 		_, err := cm.GetClientSet("missing")
@@ -322,7 +319,7 @@ func TestGetClientSet(t *testing.T) {
 func TestBuildClientSet(t *testing.T) {
 	t.Run("uses in-cluster constructor", func(t *testing.T) {
 		inClusterCalled := false
-		inClusterMock := mockey.Mock(createClientSetInCluster).To(func(name, prometheusURL string) (*ClientSet, error) {
+		inClusterMock := mockey.Mock(createClientSetInCluster).To(func(_ context.Context, name, prometheusURL string) (*ClientSet, error) {
 			inClusterCalled = true
 			if name != "cluster-a" {
 				t.Fatalf("name = %q, want %q", name, "cluster-a")
@@ -334,13 +331,13 @@ func TestBuildClientSet(t *testing.T) {
 		}).Build()
 		defer inClusterMock.UnPatch()
 
-		fromConfigMock := mockey.Mock(createClientSetFromConfig).To(func(name, content, prometheusURL string) (*ClientSet, error) {
+		fromConfigMock := mockey.Mock(createClientSetFromConfig).To(func(_ context.Context, name, content, prometheusURL string) (*ClientSet, error) {
 			t.Fatalf("createClientSetFromConfig() unexpectedly called with name=%q content=%q prometheusURL=%q", name, content, prometheusURL)
 			return nil, nil
 		}).Build()
 		defer fromConfigMock.UnPatch()
 
-		got, err := buildClientSet(&model.Cluster{
+		got, err := buildClientSet(context.Background(), &model.Cluster{
 			Name:          "cluster-a",
 			InCluster:     true,
 			PrometheusURL: "http://prometheus",
@@ -358,13 +355,13 @@ func TestBuildClientSet(t *testing.T) {
 
 	t.Run("uses kubeconfig constructor", func(t *testing.T) {
 		fromConfigCalled := false
-		inClusterMock := mockey.Mock(createClientSetInCluster).To(func(name, prometheusURL string) (*ClientSet, error) {
+		inClusterMock := mockey.Mock(createClientSetInCluster).To(func(_ context.Context, name, prometheusURL string) (*ClientSet, error) {
 			t.Fatalf("createClientSetInCluster() unexpectedly called with name=%q prometheusURL=%q", name, prometheusURL)
 			return nil, nil
 		}).Build()
 		defer inClusterMock.UnPatch()
 
-		fromConfigMock := mockey.Mock(createClientSetFromConfig).To(func(name, content, prometheusURL string) (*ClientSet, error) {
+		fromConfigMock := mockey.Mock(createClientSetFromConfig).To(func(_ context.Context, name, content, prometheusURL string) (*ClientSet, error) {
 			fromConfigCalled = true
 			if name != "cluster-b" {
 				t.Fatalf("name = %q, want %q", name, "cluster-b")
@@ -379,7 +376,7 @@ func TestBuildClientSet(t *testing.T) {
 		}).Build()
 		defer fromConfigMock.UnPatch()
 
-		got, err := buildClientSet(&model.Cluster{
+		got, err := buildClientSet(context.Background(), &model.Cluster{
 			Name:          "cluster-b",
 			Config:        model.SecretString("config-data"),
 			PrometheusURL: "http://prometheus",

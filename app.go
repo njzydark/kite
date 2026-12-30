@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-contrib/gzip"
@@ -11,9 +12,11 @@ import (
 	"github.com/zxh326/kite/pkg/common"
 	"github.com/zxh326/kite/pkg/middleware"
 	"github.com/zxh326/kite/pkg/model"
+	"github.com/zxh326/kite/pkg/plugins"
 	"github.com/zxh326/kite/pkg/rbac"
 	"github.com/zxh326/kite/pkg/scheduler"
 	"github.com/zxh326/kite/pkg/serviceaccess"
+	"github.com/zxh326/kite/pkg/telemetry"
 	"github.com/zxh326/kite/pkg/templates"
 	"k8s.io/klog/v2"
 )
@@ -28,7 +31,7 @@ func initializeApp(ctx context.Context) (*cluster.ClusterManager, error) {
 
 	model.InitDB()
 	if _, err := model.GetGeneralSetting(); err != nil {
-		klog.Warningf("Failed to load general setting: %v", err)
+		return nil, fmt.Errorf("failed to load general setting: %w", err)
 	}
 
 	rbac.InitRBAC()
@@ -38,14 +41,16 @@ func initializeApp(ctx context.Context) (*cluster.ClusterManager, error) {
 		internal.LoadConfigFromEnv()
 	}
 
-	cm, err := cluster.NewClusterManager()
+	cm, err := cluster.NewClusterManager(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := internal.StartConfigWatcher(ctx, common.ConfigFilePath); err != nil {
+	if err := internal.StartConfigWatcher(ctx, common.ConfigFilePath, cm.TriggerSync); err != nil {
 		klog.Warningf("Failed to watch config file: %v", err)
 	}
 	scheduler.Start(ctx, cm)
+	plugins.Start(ctx)
+	telemetry.Start(ctx, cm)
 	return cm, nil
 }
 

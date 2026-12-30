@@ -82,8 +82,8 @@ export function CompactRelatedResourcesCard({
   const { t } = useTranslation()
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {t('common.fields.relatedResources')} ({resources.length})
         </CardTitle>
@@ -208,18 +208,18 @@ function PodPortsCard({
   const { t } = useTranslation()
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="border-b border-border/70 px-4 py-3 !pb-3">
+    <Card variant="compact">
+      <CardHeader className="border-b">
         <CardTitle className="text-balance text-sm">
           {t('common.fields.ports')} ({ports.length})
         </CardTitle>
       </CardHeader>
       <CardContent className="p-0">
-        <div className="divide-y">
+        <div className="divide-y divide-border/70">
           {ports.map(({ containerName, port }, index) => (
             <div
               key={`${containerName}-${port.name || 'port'}-${port.containerPort}-${port.protocol}-${index}`}
-              className="flex min-w-0 items-center gap-3 px-4 py-2.5 text-sm"
+              className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm"
             >
               <ServiceAccess
                 namespace={namespace}
@@ -260,8 +260,8 @@ export function MetadataListCard({
   const rows = Object.entries(entries)
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {t(title)} ({rows.length})
         </CardTitle>
@@ -317,8 +317,8 @@ export function CompactEventsCard({
   }, [events])
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {t('events.title')} ({sortedEvents.length})
         </CardTitle>
@@ -329,7 +329,7 @@ export function CompactEventsCard({
             {t('events.loading')}
           </div>
         ) : sortedEvents.length > 0 ? (
-          <div className="max-h-56 overflow-y-auto font-mono text-xs">
+          <div className="max-h-56 overflow-y-auto text-xs">
             <div className="sticky top-0 grid grid-cols-[3.75rem_4.25rem_2.25rem_5rem_minmax(0,1fr)] gap-x-0.5 border-b border-border/70 bg-card px-2 py-1.5 font-medium text-muted-foreground">
               <span>{t('common.fields.type')}</span>
               <span>{t('common.fields.reason')}</span>

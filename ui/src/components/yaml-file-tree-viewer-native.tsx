@@ -226,7 +226,7 @@ function NativeYamlFileTree<T extends { path: string }>({
   return (
     <div
       className={cn(
-        'overflow-y-auto overscroll-contain rounded-md bg-card px-2 py-1 text-[13px]',
+        'overflow-y-auto overscroll-contain rounded-md bg-card px-2 py-1 text-sm',
         fillHeight ? 'min-h-0 flex-1' : defaultTreeHeightClassName
       )}
     >
@@ -285,7 +285,7 @@ function NativeYamlFileTree<T extends { path: string }>({
             {label ? (
               <span
                 className={cn(
-                  'ml-2 shrink-0 text-[10px] font-semibold tabular-nums',
+                  'ml-2 shrink-0 text-xs font-semibold tabular-nums',
                   statusClassName(node.status)
                 )}
               >
@@ -342,8 +342,8 @@ function NativeYamlTreeViewer<T extends { path: string }>({
         fillHeight && 'h-full min-h-0 flex-1 overflow-hidden'
       )}
     >
-      <Card className="flex min-h-0 flex-col gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-        <CardHeader className="shrink-0 px-3 py-2 !pb-2">
+      <Card variant="compact" className="min-h-0">
+        <CardHeader className="shrink-0">
           <CardTitle className="text-balance text-sm">{title}</CardTitle>
         </CardHeader>
         <CardContent className="flex min-h-0 flex-1 flex-col gap-2 px-2 pb-2 pt-0">
@@ -377,7 +377,7 @@ function NativeYamlTreeViewer<T extends { path: string }>({
         renderSelectedFile(selectedFile, fillHeight)
       ) : (
         <Card className={cn(fillHeight && 'h-full')}>
-          <CardContent className="pt-6 text-sm text-muted-foreground">
+          <CardContent className="text-sm text-muted-foreground">
             {emptyMessage}
           </CardContent>
         </Card>
@@ -423,7 +423,7 @@ export function YamlDiffPanel({
   fillHeight: boolean
 }) {
   const { t } = useTranslation()
-  const { actualTheme, colorTheme } = useAppearance()
+  const { actualTheme, colorTheme, monoFontFamily } = useAppearance()
   const themeMode = actualTheme === 'dark' ? 'dark' : 'light'
   const backgroundColor = useMonacoBackgroundColor(
     '--card',
@@ -480,8 +480,7 @@ export function YamlDiffPanel({
               lineNumbers: 'on',
               folding: true,
               fontSize: 14,
-              fontFamily:
-                "'Maple Mono',Monaco, 'Cascadia Code', 'Roboto Mono', Consolas, 'Courier New', monospace",
+              fontFamily: monoFontFamily,
               renderSideBySide: true,
               enableSplitViewResizing: true,
               ignoreTrimWhitespace: false,

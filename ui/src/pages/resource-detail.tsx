@@ -1,3 +1,4 @@
+import { PluginResourceView } from '@/plugins/resource-view'
 import { useParams } from 'react-router-dom'
 
 import { ResourceType } from '@/types/api'
@@ -19,15 +20,13 @@ export function ResourceDetail() {
 
   if (!resource || !name) {
     return (
-      <div className="p-6">
-        <Card>
-          <CardContent className="pt-6">
-            <div className="text-center text-muted-foreground">
-              Invalid parameters. name are required.
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <Card>
+        <CardContent className="py-8">
+          <div className="text-center text-sm text-muted-foreground">
+            Invalid parameters. name are required.
+          </div>
+        </CardContent>
+      </Card>
     )
   }
 
@@ -36,10 +35,16 @@ export function ResourceDetail() {
   }
 
   return (
-    <SimpleResourceDetail
-      resourceType={resource as ResourceType}
-      namespace={namespace}
-      name={name}
+    <PluginResourceView
+      view="detail"
+      target={resource}
+      fallback={
+        <SimpleResourceDetail
+          resourceType={resource as ResourceType}
+          namespace={namespace}
+          name={name}
+        />
+      }
     />
   )
 }

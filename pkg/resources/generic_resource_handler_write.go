@@ -1,7 +1,6 @@
 package resources
 
 import (
-	"context"
 	"net/http"
 	"reflect"
 	"time"
@@ -10,6 +9,8 @@ import (
 	"github.com/zxh326/kite/pkg/cluster"
 	"github.com/zxh326/kite/pkg/common"
 	"github.com/zxh326/kite/pkg/kube"
+	"github.com/zxh326/kite/pkg/model"
+	"github.com/zxh326/kite/pkg/rbac"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -29,6 +30,12 @@ func (h *GenericResourceHandler[T, V]) Create(c *gin.Context) {
 		namespace := c.Param("namespace")
 		if namespace != "" && namespace != common.AllNamespaces {
 			resource.SetNamespace(namespace)
+		} else {
+			user := c.MustGet("user").(model.User)
+			if !rbac.CanAccess(user, h.name, string(common.VerbCreate), cs.Name, resource.GetNamespace()) {
+				c.JSON(http.StatusForbidden, gin.H{"error": rbac.NoAccess(user.Key(), string(common.VerbCreate), h.name, resource.GetNamespace(), cs.Name)})
+				return
+			}
 		}
 	}
 
@@ -43,7 +50,7 @@ func (h *GenericResourceHandler[T, V]) Create(c *gin.Context) {
 
 	if err := cs.K8sClient.Create(ctx, resource); err != nil {
 		success, errMsg = false, err.Error()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -66,8 +73,8 @@ func (h *GenericResourceHandler[T, V]) Update(c *gin.Context) {
 	if h.isClusterScoped {
 		namespacedName = types.NamespacedName{Name: name}
 	}
-	if err := cs.K8sClient.Get(c.Request.Context(), namespacedName, oldObj); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if err := h.readerForGet(cs).Get(c.Request.Context(), namespacedName, oldObj); err != nil {
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -88,7 +95,7 @@ func (h *GenericResourceHandler[T, V]) Update(c *gin.Context) {
 	ctx := c.Request.Context()
 	if err := cs.K8sClient.Update(ctx, resource); err != nil {
 		errMsg = err.Error()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -122,12 +129,12 @@ func (h *GenericResourceHandler[T, V]) Patch(c *gin.Context) {
 		}
 	}
 	ctx := c.Request.Context()
-	if err := cs.K8sClient.Get(ctx, namespacedName, oldObj); err != nil {
+	if err := h.readerForGet(cs).Get(ctx, namespacedName, oldObj); err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -142,7 +149,7 @@ func (h *GenericResourceHandler[T, V]) Patch(c *gin.Context) {
 	patch := client.RawPatch(patchType, patchBytes)
 	if err := cs.K8sClient.Patch(ctx, oldObj, patch); err != nil {
 		errMsg = err.Error()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -164,12 +171,12 @@ func (h *GenericResourceHandler[T, V]) Delete(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := cs.K8sClient.Get(ctx, namespacedName, resource); err != nil {
+	if err := h.readerForGet(cs).Get(ctx, namespacedName, resource); err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -199,7 +206,7 @@ func (h *GenericResourceHandler[T, V]) Delete(c *gin.Context) {
 	}
 	if err := cs.K8sClient.Delete(ctx, resource, deleteOptions); err != nil {
 		errMsg = err.Error()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(k8sErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 
@@ -210,12 +217,20 @@ func (h *GenericResourceHandler[T, V]) Delete(c *gin.Context) {
 		}
 		err := kube.WaitForResourceDeletion(ctx, cs.K8sClient, resource, timeout)
 		if err != nil {
-			if forceDelete {
+			if forceDelete && ctx.Err() == nil {
 				klog.Infof("Force deleting resource %s/%s timed out, will attempt to remove finalizers", resource.GetNamespace(), resource.GetName())
 				patch := client.MergeFrom(resource.DeepCopyObject().(T))
 				resource.SetFinalizers([]string{})
-				if err := cs.K8sClient.Patch(context.Background(), resource, patch); err != nil {
-					klog.Errorf("Failed to remove finalizers: %v", err)
+				patchErr := cs.K8sClient.Patch(ctx, resource, patch)
+				if patchErr != nil && client.IgnoreNotFound(patchErr) != nil {
+					klog.Errorf("Failed to remove finalizers: %v", patchErr)
+				} else {
+					err = kube.WaitForResourceDeletion(ctx, cs.K8sClient, resource, 2*time.Second)
+					if err == nil {
+						success = true
+						c.JSON(http.StatusOK, gin.H{"message": "deleted successfully"})
+						return
+					}
 				}
 			}
 			errMsg = err.Error()

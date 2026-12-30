@@ -165,7 +165,7 @@ export function ContainerInfoCard({
           </div>
           <div>
             <Label className={sectionLabelClassName}>Image Pull Policy</Label>
-            <p className={cn(bodyTextClassName, 'mt-1 font-mono')}>
+            <p className={cn(bodyTextClassName, 'mt-1')}>
               {container.imagePullPolicy || 'IfNotPresent'}
             </p>
           </div>
@@ -246,12 +246,12 @@ export function ContainerInfoCard({
           >
             {expanded ? (
               <>
-                <ChevronDown className="size-3 mr-1" />
+                <ChevronDown className="size-3" />
                 Show less
               </>
             ) : (
               <>
-                <ChevronRight className="size-3 mr-1" />
+                <ChevronRight className="size-3" />
                 Show more
               </>
             )}

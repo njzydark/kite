@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
-import { IconLoader } from '@tabler/icons-react'
+import type { ResourceEventsProps } from '@kite-dev/plugin-sdk/ui'
 import { Event } from 'kubernetes-types/core/v1'
+import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ResourceType } from '@/types/api'
@@ -11,11 +12,11 @@ import { cn, getAge } from '@/lib/utils'
 import { Column, SimpleTable } from './simple-table'
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 
-export function EventTable(props: {
+interface EventTableProps extends Omit<ResourceEventsProps, 'resource'> {
   resource: ResourceType
-  name: string
-  namespace?: string
-}) {
+}
+
+export function EventTable(props: EventTableProps) {
   const { t } = useTranslation()
   const { data: events, isLoading } = useResourcesEvents(
     props.resource,
@@ -45,10 +46,7 @@ export function EventTable(props: {
           const type = value as string
           return (
             <span
-              className={cn(
-                'font-mono text-sm font-medium',
-                getEventTypeClassName(type)
-              )}
+              className={cn('text-sm font-medium', getEventTypeClassName(type))}
             >
               {type || '-'}
             </span>
@@ -60,9 +58,7 @@ export function EventTable(props: {
         header: t('common.fields.reason'),
         accessor: (event: Event) => event.reason || '',
         cell: (value: unknown) => (
-          <div className="font-mono text-sm font-medium">
-            {(value as string) || '-'}
-          </div>
+          <div className="text-sm font-medium">{(value as string) || '-'}</div>
         ),
         align: 'left',
       },
@@ -70,7 +66,7 @@ export function EventTable(props: {
         header: t('common.fields.age'),
         accessor: (event: Event) => formatEventAge(event),
         cell: (value: unknown) => (
-          <span className="font-mono text-sm tabular-nums text-muted-foreground">
+          <span className="text-sm tabular-nums text-muted-foreground">
             {value as string}
           </span>
         ),
@@ -93,7 +89,7 @@ export function EventTable(props: {
         accessor: (event: Event) => event.message || '',
         cell: (value: unknown) => {
           return (
-            <div className="max-w-2xl whitespace-pre-wrap break-words font-mono text-sm text-pretty">
+            <div className="max-w-2xl whitespace-pre-wrap break-words text-sm text-pretty">
               {(value as string) || '-'}
             </div>
           )
@@ -107,7 +103,7 @@ export function EventTable(props: {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-8">
-        <IconLoader className="animate-spin mr-2" />
+        <Loader2 className="animate-spin mr-2" />
         {t('common.messages.loading')}
       </div>
     )

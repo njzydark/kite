@@ -1,18 +1,21 @@
 import { createBrowserRouter } from 'react-router-dom'
 
-import App, { StandaloneAIChatApp } from './App'
+import App from './App'
 import { InitCheckRoute } from './components/init-check-route'
 import { ProtectedRoute } from './components/protected-route'
 import { getSubPath } from './lib/subpath'
+import { AIWorkspacePage } from './pages/ai-workspace'
 import { CRListPage } from './pages/cr-list-page'
 import { HelmChartDetailPage } from './pages/helm-chart-detail-page'
 import { HelmChartListPage } from './pages/helm-chart-list-page'
 import { InitializationPage } from './pages/initialization'
 import { LoginPage } from './pages/login'
 import { Overview } from './pages/overview'
+import { PluginManagementPage } from './pages/plugins'
 import { ResourceDetail } from './pages/resource-detail'
 import { ResourceList } from './pages/resource-list'
 import { SettingsPage } from './pages/settings'
+import { PluginPage } from './plugins/plugin-page'
 
 const subPath = getSubPath()
 
@@ -27,16 +30,6 @@ export const router = createBrowserRouter(
       element: (
         <InitCheckRoute allowIncompleteSetup>
           <LoginPage />
-        </InitCheckRoute>
-      ),
-    },
-    {
-      path: '/ai-chat-box',
-      element: (
-        <InitCheckRoute>
-          <ProtectedRoute>
-            <StandaloneAIChatApp />
-          </ProtectedRoute>
         </InitCheckRoute>
       ),
     },
@@ -57,6 +50,18 @@ export const router = createBrowserRouter(
         {
           path: 'dashboard',
           element: <Overview />,
+        },
+        {
+          path: 'ai',
+          element: <AIWorkspacePage />,
+        },
+        {
+          path: 'plugins',
+          element: <PluginManagementPage />,
+        },
+        {
+          path: 'plugins/:pluginId/*',
+          element: <PluginPage />,
         },
         {
           path: 'settings',

@@ -162,6 +162,18 @@ func (s *Server) validAlias(alias string) bool {
 	return len(alias) <= min(63, 253-1-len(s.domain)) && len(validation.IsDNS1123Label(alias)) == 0
 }
 
+func (s *Server) clientForOwner(clusterName string, userID uint) (*cluster.ClientSet, error) {
+	cs, err := s.cm.GetClientSet(clusterName)
+	if err != nil || !cs.Impersonate {
+		return cs, err
+	}
+	owner, err := model.GetUserByIDCached(uint64(userID))
+	if err != nil {
+		return nil, err
+	}
+	return cs.ForUser(*owner)
+}
+
 func allowed(user model.User, clusterName string, target Target) bool {
 	return user.ID != 0 && user.Enabled &&
 		rbac.CanAccessCurrent(user, target.Kind, string(common.VerbGet), clusterName, target.Namespace) &&
@@ -505,7 +517,7 @@ func (s *Server) Update(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "administrator and resource permissions are required to publish a service"})
 			return
 		}
-		cs, err := s.cm.GetClientSet(entry.Cluster)
+		cs, err := s.clientForOwner(entry.Cluster, entry.UserID)
 		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "cluster not found"})
 			return
@@ -612,7 +624,7 @@ func (s *Server) open(c *gin.Context, reconnect bool) {
 		s.openError(c, reconnect, http.StatusForbidden, "get and portforward permissions are required")
 		return
 	}
-	cs, err := s.cm.GetClientSet(entry.Cluster)
+	cs, err := s.clientForOwner(entry.Cluster, entry.UserID)
 	if err != nil {
 		s.openError(c, reconnect, http.StatusNotFound, "cluster not found")
 		return

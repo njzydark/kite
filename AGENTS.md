@@ -3,13 +3,13 @@
 Kite is a single-binary Kubernetes console: Go backend, React/Vite frontend in
 `ui/`, and built frontend assets embedded from `static/`.
 
-## Scope
+## General Principles
 
-- Make only requested or clearly necessary changes. Keep them local; avoid
-  unrelated refactors, extra features, and speculative abstractions or fallbacks.
+- Make only requested or clearly necessary changes. Keep them local; avoid unrelated refactors, extra features, and speculative abstractions or fallbacks.
 - Do not write new tests unless the user explicitly asks.
-- Let code explain itself. Add comments only when needed to explain non-obvious
-  intent or constraints, and keep them brief.
+- Let code explain itself. Add comments only when needed to explain non-obvious intent or constraints, and keep them brief.
+- Do not extract single-use helpers preemptively. Inline the logic at the call site unless the helper is reused, hides a genuinely complex boundary, or has a clear independent name that improves the caller.
+- Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness.
 
 ## Commands and verification
 
@@ -47,6 +47,11 @@ diff and referenced paths or commands; skip application tests and builds.
   the primitive itself must change.
 - Use i18n for user-visible text and keep `ui/src/i18n/locales/en.json` and
   `zh.json` in sync.
+- Icon libraries: use `lucide-react` for generic UI controls, navigation chrome,
+  dialogs, settings, and actions; keep `@tabler/icons-react` scoped to the
+  sidebar / Kubernetes resource catalog (`ui/src/lib/resource-catalog.ts`) and
+  filled Kubernetes resource status indicators. Do not mix both libraries in the
+  same component.
 
 ## Generated files
 

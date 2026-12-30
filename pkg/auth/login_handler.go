@@ -35,7 +35,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	state := h.manager.GenerateState()
 
-	klog.V(1).Infof("OAuth Login - Provider: %s, State: %s", provider, state)
+	klog.V(1).Infof("OAuth Login - Provider: %s", provider)
 
 	setCookieSecure(c, "oauth_state", state, 600)
 	setCookieSecure(c, "oauth_provider", provider, 600)
@@ -58,9 +58,10 @@ func (h *AuthHandler) PasswordLogin(c *gin.Context) {
 
 func (h *AuthHandler) CreateSuperUser(c *gin.Context) {
 	var userreq struct {
-		Username string `json:"username" binding:"required"`
-		Password string `json:"password" binding:"required"`
-		Name     string `json:"name"`
+		Username        string `json:"username" binding:"required"`
+		Password        string `json:"password" binding:"required"`
+		Name            string `json:"name"`
+		EnableAnalytics bool   `json:"enableAnalytics"`
 	}
 	if err := c.ShouldBindJSON(&userreq); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -86,6 +87,10 @@ func (h *AuthHandler) CreateSuperUser(c *gin.Context) {
 
 	if err := model.AddSuperUser(user); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create super user"})
+		return
+	}
+	if _, err := model.UpdateGeneralSetting(map[string]interface{}{"enable_analytics": userreq.EnableAnalytics}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save analytics setting"})
 		return
 	}
 	jwtToken, err := h.manager.GenerateJWT(user, "")
@@ -158,16 +163,26 @@ func (h *AuthHandler) handleCredentialLogin(c *gin.Context, provider string, aut
 
 	user, err := authenticate(username, req.Password)
 	if err != nil {
-		errMsg := fmt.Sprintf("%s login failed for %s: %v", strings.ToUpper(provider), username, err)
 		if isCredentialFailure(err) {
+			klog.Warningf("%s login failed for %s: %v", strings.ToUpper(provider), username, err)
 			if shouldRecordCredentialLoginFailure(provider, err) && credentialLoginAttempts.recordFailure(clientIP) {
 				c.JSON(http.StatusTooManyRequests, gin.H{"error": tooManyCredentialLoginAttemptsError})
 				return
 			}
-			c.JSON(http.StatusUnauthorized, gin.H{"error": errMsg})
+			clientMsg := "invalid credentials"
+			switch {
+			case errors.Is(err, ErrLDAPDisabled):
+				clientMsg = ErrLDAPDisabled.Error()
+			case errors.Is(err, ErrLDAPNotConfigured):
+				clientMsg = ErrLDAPNotConfigured.Error()
+			case errors.Is(err, ErrLDAPInvalidCredentials):
+				clientMsg = ErrLDAPInvalidCredentials.Error()
+			}
+			c.JSON(http.StatusUnauthorized, gin.H{"error": clientMsg})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": errMsg})
+		klog.Errorf("%s login error for %s: %v", strings.ToUpper(provider), username, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "authentication failed"})
 		return
 	}
 
@@ -284,7 +299,7 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 	klog.V(1).Infof("OAuth Callback - Using provider: %s\n", provider)
 
 	if stateErr != nil || stateParam == "" || cookieState == "" || stateParam != cookieState {
-		klog.Warningf("OAuth Callback - state mismatch or missing (cookieState=%v, stateParam=%v, err=%v)", cookieState, stateParam, stateErr)
+		klog.Warningf("OAuth Callback - state mismatch or missing (err=%v)", stateErr)
 		setCookieSecure(c, "oauth_state", "", -1)
 		setCookieSecure(c, "oauth_provider", "", -1)
 		c.Redirect(http.StatusFound, base+"/login?error=invalid_state&reason=state_mismatch")
@@ -430,5 +445,8 @@ func setCookieSecure(c *gin.Context, name, value string, maxAge int) {
 	secure := strings.HasPrefix(common.Host, "https://") || (c.Request != nil && (c.Request.TLS != nil || strings.EqualFold(c.Request.Header.Get("X-Forwarded-Proto"), "https")))
 
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(name, value, maxAge+60*60, "/", "", secure, true)
+	if maxAge > 0 {
+		maxAge += 60 * 60
+	}
+	c.SetCookie(name, value, maxAge, "/", "", secure, true)
 }

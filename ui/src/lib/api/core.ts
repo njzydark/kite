@@ -16,6 +16,8 @@ import {
   HelmReleaseUpgradeRequest,
   HelmRepository,
   ImageTagInfo,
+  PodExecRequest,
+  PodExecResponse,
   RelatedResources,
   ResourceHistoryResponse,
   ResourcesTypeMap,
@@ -47,6 +49,7 @@ export const fetchResources = <T>(
     labelSelector?: string
     fieldSelector?: string
     reduce?: boolean
+    cluster?: string | null
   }
 ): Promise<T> => {
   let endpoint = namespace ? `/${resource}/${namespace}` : `/${resource}`
@@ -72,7 +75,7 @@ export const fetchResources = <T>(
     endpoint += `?${params.toString()}`
   }
 
-  return fetchAPI<T>(endpoint)
+  return fetchAPI<T>(withCurrentClusterPath(endpoint, opts?.cluster))
 }
 
 // Search API types
@@ -124,38 +127,31 @@ export const scaleDeployment = async (
   namespace: string,
   name: string,
   replicas: number
-): Promise<{ message: string; deployment: unknown; replicas: number }> => {
-  const endpoint = `/deployments/${namespace}/${name}/scale`
-  const response = await apiClient.put<{
-    message: string
-    deployment: unknown
-    replicas: number
-  }>(endpoint, {
-    replicas,
+): Promise<void> => {
+  await patchResource('deployments', name, namespace, {
+    spec: { replicas },
   })
-
-  return response
 }
 
 export const upgradeHelmRelease = async (
   namespace: string,
   name: string,
-  body?: HelmReleaseUpgradeRequest
+  body: HelmReleaseUpgradeRequest
 ): Promise<{ message?: string }> => {
   return apiClient.put<{ message?: string }>(
     `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/upgrade`,
-    body || {}
+    body
   )
 }
 
 export const dryRunUpgradeHelmRelease = async (
   namespace: string,
   name: string,
-  body?: HelmReleaseUpgradeRequest
+  body: HelmReleaseUpgradeRequest
 ): Promise<HelmReleaseDryRunResponse> => {
   return apiClient.put<HelmReleaseDryRunResponse>(
     `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/upgrade/dry-run`,
-    body || {}
+    body
   )
 }
 
@@ -172,10 +168,14 @@ export const rollbackHelmRelease = async (
 
 export const fetchHelmReleaseAutoUpgrade = (
   namespace: string,
-  name: string
+  name: string,
+  cluster?: string | null
 ): Promise<HelmReleaseAutoUpgrade> => {
   return fetchAPI<HelmReleaseAutoUpgrade>(
-    `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/auto-upgrade`
+    withCurrentClusterPath(
+      `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/auto-upgrade`,
+      cluster
+    )
   )
 }
 
@@ -195,9 +195,10 @@ export const useHelmReleaseAutoUpgrade = (
   name: string,
   options?: { enabled?: boolean; staleTime?: number }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['helmrelease-auto-upgrade', namespace, name],
-    queryFn: () => fetchHelmReleaseAutoUpgrade(namespace, name),
+    queryKey: ['helmrelease-auto-upgrade', currentCluster, namespace, name],
+    queryFn: () => fetchHelmReleaseAutoUpgrade(namespace, name, currentCluster),
     enabled: (options?.enabled ?? true) && !!namespace && !!name,
     staleTime: options?.staleTime || 30000,
   })
@@ -225,10 +226,14 @@ export const dryRunInstallHelmRelease = async (
 
 export const fetchHelmReleaseHistory = (
   namespace: string,
-  name: string
+  name: string,
+  cluster?: string | null
 ): Promise<HelmReleaseHistoryResponse> => {
   return fetchAPI<HelmReleaseHistoryResponse>(
-    `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/history`
+    withCurrentClusterPath(
+      `/helmrelease/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/history`,
+      cluster
+    )
   )
 }
 
@@ -237,9 +242,10 @@ export const useHelmReleaseHistory = (
   name: string,
   options?: { enabled?: boolean; staleTime?: number }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['helmrelease-history', namespace, name],
-    queryFn: () => fetchHelmReleaseHistory(namespace, name),
+    queryKey: ['helmrelease-history', currentCluster, namespace, name],
+    queryFn: () => fetchHelmReleaseHistory(namespace, name, currentCluster),
     enabled: options?.enabled ?? true,
     staleTime: options?.staleTime || 30000,
   })
@@ -537,6 +543,42 @@ export const updateResource = async <T extends ResourceType>(
   await apiClient.put(`${endpoint}`, body)
 }
 
+// Excludes arrays and Dates (js-yaml parses unquoted timestamps as Date).
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+// Builds an RFC 7386 JSON merge patch turning `from` into `to`; undefined when equal.
+function createMergePatch(from: unknown, to: unknown): unknown {
+  if (!isPlainObject(from) || !isPlainObject(to)) {
+    return JSON.stringify(from) === JSON.stringify(to) ? undefined : to
+  }
+  const patch: Record<string, unknown> = {}
+  for (const key of Object.keys(from)) {
+    if (!(key in to)) patch[key] = null
+  }
+  for (const [key, value] of Object.entries(to)) {
+    const diff = createMergePatch(from[key], value)
+    if (diff !== undefined) patch[key] = diff
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined
+}
+
+// Sends only the user's YAML edits, like `kubectl edit`, so concurrent writes
+// such as controller status updates don't cause resourceVersion conflicts.
+export const updateResourceFromYaml = async <T extends ResourceType>(
+  resource: T,
+  name: string,
+  namespace: string | undefined,
+  original: ResourceTypeMap[T],
+  edited: ResourceTypeMap[T]
+): Promise<void> => {
+  const endpoint = `/${resource}/${namespace || '_all'}/${name}?patchType=merge`
+  await apiClient.patch(endpoint, createMergePatch(original, edited) ?? {})
+}
+
 export const resizePod = async (
   namespace: string,
   name: string,
@@ -567,6 +609,17 @@ export const copyDebugPod = async (
   return apiClient.post(`/pods/${namespace}/${name}/debug-copy`, body)
 }
 
+export const execPodCommand = async (
+  namespace: string,
+  name: string,
+  body: PodExecRequest
+): Promise<PodExecResponse> => {
+  return apiClient.post<PodExecResponse>(
+    `/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/exec`,
+    body
+  )
+}
+
 type DeepPartial<T> = T extends object
   ? {
       [P in keyof T]?: DeepPartial<T[P]>
@@ -583,7 +636,7 @@ export const patchResource = async <T extends ResourceType>(
 }
 
 export const restartWorkload = async (
-  resource: 'deployments' | 'statefulsets',
+  resource: 'deployments' | 'statefulsets' | 'daemonsets',
   name: string,
   namespace: string
 ): Promise<void> => {
@@ -664,8 +717,9 @@ export const useResourcesEvents = <T extends ResourceType>(
   name: string,
   namespace?: string
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['resource-events', resource, namespace, name],
+    queryKey: ['resource-events', currentCluster, resource, namespace, name],
     queryFn: () => {
       const endpoint =
         '/events/resources?' +
@@ -674,11 +728,14 @@ export const useResourcesEvents = <T extends ResourceType>(
           name: name,
           namespace: namespace || '',
         }).toString()
-      return fetchAPI<ResourcesTypeMap['events']>(endpoint)
+      return fetchAPI<ResourcesTypeMap['events']>(
+        withCurrentClusterPath(endpoint, currentCluster)
+      )
     },
     select: (data: ResourcesTypeMap['events']): ResourcesItems<'events'> =>
       data.items,
-    placeholderData: (prevData) => prevData,
+    placeholderData: (prevData, previousQuery) =>
+      previousQuery?.queryKey[1] === currentCluster ? prevData : undefined,
   })
 }
 
@@ -695,13 +752,16 @@ export const useResources = <T extends ResourceType>(
     reduce?: boolean
   }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
     queryKey: [
       resource,
+      currentCluster,
       namespace,
       options?.limit,
       options?.labelSelector,
       options?.fieldSelector,
+      options?.reduce ?? false,
     ],
     queryFn: () => {
       return fetchResources<ResourcesTypeMap[T]>(resource, namespace, {
@@ -710,11 +770,13 @@ export const useResources = <T extends ResourceType>(
         labelSelector: options?.labelSelector,
         fieldSelector: options?.fieldSelector,
         reduce: options?.reduce,
+        cluster: currentCluster,
       })
     },
     enabled: !options?.disable,
     select: (data: ResourcesTypeMap[T]): ResourcesItems<T> => data.items,
-    placeholderData: (prevData) => prevData,
+    placeholderData: (prevData, previousQuery) =>
+      previousQuery?.queryKey[1] === currentCluster ? prevData : undefined,
     refetchInterval: options?.refreshInterval || 0,
     staleTime: options?.staleTime || (resource === 'crds' ? 5000 : 1000),
   })
@@ -731,11 +793,13 @@ export function useResourcesWatch<T extends ResourceType>(
     enabled?: boolean
   }
 ) {
+  const { currentCluster } = useCluster()
   const [data, setData] = useState<ResourcesItems<T> | undefined>(undefined)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [isConnected, setIsConnected] = useState(false)
   const eventSourceRef = useRef<EventSource | null>(null)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const buildUrl = useCallback(() => {
     const ns = namespace || '_all'
@@ -745,7 +809,7 @@ export function useResourcesWatch<T extends ResourceType>(
       params.append('labelSelector', options.labelSelector)
     if (options?.fieldSelector)
       params.append('fieldSelector', options.fieldSelector)
-    appendCurrentClusterParam(params)
+    appendCurrentClusterParam(params, currentCluster)
     return withSubPath(
       `${API_BASE_URL}/${resource}/${ns}/watch?${params.toString()}`
     )
@@ -755,9 +819,14 @@ export function useResourcesWatch<T extends ResourceType>(
     options?.reduce,
     options?.labelSelector,
     options?.fieldSelector,
+    currentCluster,
   ])
 
   const disconnect = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
     if (eventSourceRef.current) {
       eventSourceRef.current.close()
       eventSourceRef.current = null
@@ -821,6 +890,21 @@ export function useResourcesWatch<T extends ResourceType>(
       es.addEventListener('deleted', (e: MessageEvent<string>) => {
         remove(e.data)
       })
+      es.addEventListener('metrics', (e: MessageEvent<string>) => {
+        const metricsByPod = JSON.parse(e.data) as Record<string, unknown>
+        setData((prev) => {
+          if (!prev) return prev
+          let changed = false
+          const next = prev.map((item) => {
+            const pod = item as ResourceTypeMap[T] & { metrics?: unknown }
+            const key = getKey(pod)
+            if (!(key in metricsByPod)) return item
+            changed = true
+            return { ...pod, metrics: metricsByPod[key] }
+          })
+          return changed ? (next as ResourcesItems<T>) : prev
+        })
+      })
 
       es.addEventListener('error', (e: MessageEvent) => {
         try {
@@ -848,7 +932,10 @@ export function useResourcesWatch<T extends ResourceType>(
 
   const refetch = useCallback(() => {
     disconnect()
-    setTimeout(connect, 100)
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null
+      connect()
+    }, 100)
   }, [disconnect, connect])
 
   useEffect(() => {
@@ -900,10 +987,11 @@ export const useResource = <T extends keyof ResourceTypeMap>(
 export const fetchDescribe = async (
   resourceType: ResourceType,
   name: string,
-  namespace?: string
+  namespace?: string,
+  cluster?: string | null
 ): Promise<{ result: string }> => {
   const endpoint = `/${resourceType}/${namespace ?? '_all'}/${name}/describe`
-  return fetchAPI<{ result: string }>(endpoint)
+  return fetchAPI<{ result: string }>(withCurrentClusterPath(endpoint, cluster))
 }
 
 export const useDescribe = (
@@ -912,9 +1000,10 @@ export const useDescribe = (
   namespace?: string,
   options?: { staleTime?: number; enabled?: boolean }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: [resourceType, name, namespace, 'describe'],
-    queryFn: () => fetchDescribe(resourceType, name, namespace),
+    queryKey: [resourceType, currentCluster, name, namespace, 'describe'],
+    queryFn: () => fetchDescribe(resourceType, name, namespace, currentCluster),
     enabled: (options?.enabled ?? true) && !!name,
     staleTime: options?.staleTime || 0,
     retry: 0,
@@ -935,14 +1024,15 @@ export const podListFiles = async (
   podName: string,
   container: string,
   path: string,
-  options?: RequestInit
+  options?: RequestInit,
+  cluster?: string | null
 ): Promise<FileInfo[]> => {
   const params = new URLSearchParams({
     container,
     path,
   })
   return apiClient.get<FileInfo[]>(
-    `${withCurrentClusterPath(`/pods/${namespace}/${podName}/files`)}?${params.toString()}`,
+    `${withCurrentClusterPath(`/pods/${namespace}/${podName}/files`, cluster)}?${params.toString()}`,
     options
   )
 }
@@ -1029,10 +1119,10 @@ export const useTemplates = (options?: { staleTime?: number }) => {
 }
 export async function getImageTags(image: string): Promise<ImageTagInfo[]> {
   if (!image) return []
-  const resp = await apiClient.get<ImageTagInfo[]>(
+  const resp = await apiClient.get<ImageTagInfo[] | null>(
     `/image/tags?image=${encodeURIComponent(image)}`
   )
-  return resp
+  return resp ?? []
 }
 
 export function useImageTags(image: string, options?: { enabled?: boolean }) {
@@ -1048,10 +1138,14 @@ export function useImageTags(image: string, options?: { enabled?: boolean }) {
 export async function getRelatedResources(
   resource: ResourceType,
   name: string,
-  namespace?: string
+  namespace?: string,
+  cluster?: string | null
 ) {
   const resp = await apiClient.get<RelatedResources[]>(
-    `/${resource}/${namespace ? namespace : '_all'}/${name}/related`
+    withCurrentClusterPath(
+      `/${resource}/${namespace ? namespace : '_all'}/${name}/related`,
+      cluster
+    )
   )
   return resp
 }
@@ -1061,11 +1155,14 @@ export function useRelatedResources(
   name: string,
   namespace?: string
 ) {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['related-resources', resource, name, namespace],
-    queryFn: () => getRelatedResources(resource, name, namespace),
+    queryKey: ['related-resources', currentCluster, resource, name, namespace],
+    queryFn: () =>
+      getRelatedResources(resource, name, namespace, currentCluster),
     staleTime: 60 * 1000, // 1 min
-    placeholderData: (prev) => prev,
+    placeholderData: (prevData, previousQuery) =>
+      previousQuery?.queryKey[1] === currentCluster ? prevData : undefined,
   })
 }
 // Resource History API
@@ -1074,19 +1171,26 @@ export const fetchResourceHistory = (
   namespace: string,
   name: string,
   page: number = 1,
-  pageSize: number = 10
+  pageSize: number = 10,
+  cluster?: string | null
 ): Promise<ResourceHistoryResponse> => {
   const endpoint = `/${resourceType}/${namespace}/${name}/history?page=${page}&pageSize=${pageSize}`
-  return fetchAPI<ResourceHistoryResponse>(endpoint)
+  return fetchAPI<ResourceHistoryResponse>(
+    withCurrentClusterPath(endpoint, cluster)
+  )
 }
 
 export const fetchWorkloadRevisions = (
   resourceType: WorkloadRevisionResourceType,
   namespace: string,
-  name: string
+  name: string,
+  cluster?: string | null
 ): Promise<WorkloadRevisionsResponse> => {
   return fetchAPI<WorkloadRevisionsResponse>(
-    `/${resourceType}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/revisions`
+    withCurrentClusterPath(
+      `/${resourceType}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/revisions`,
+      cluster
+    )
   )
 }
 
@@ -1096,10 +1200,18 @@ export const useWorkloadRevisions = (
   name: string,
   options?: { enabled?: boolean; staleTime?: number }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['workload-revisions', resourceType, namespace, name],
-    queryFn: () => fetchWorkloadRevisions(resourceType, namespace, name),
-    enabled: options?.enabled ?? true,
+    queryKey: [
+      'workload-revisions',
+      resourceType,
+      namespace,
+      name,
+      currentCluster,
+    ],
+    queryFn: () =>
+      fetchWorkloadRevisions(resourceType, namespace, name, currentCluster),
+    enabled: (options?.enabled ?? true) && !!currentCluster,
     staleTime: options?.staleTime ?? 30000,
   })
 }
@@ -1124,9 +1236,11 @@ export const useResourceHistory = (
   pageSize: number = 10,
   options?: { enabled?: boolean; staleTime?: number }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
     queryKey: [
       'resource-history',
+      currentCluster,
       resourceType,
       namespace,
       name,
@@ -1134,7 +1248,14 @@ export const useResourceHistory = (
       pageSize,
     ],
     queryFn: () =>
-      fetchResourceHistory(resourceType, namespace, name, page, pageSize),
+      fetchResourceHistory(
+        resourceType,
+        namespace,
+        name,
+        page,
+        pageSize,
+        currentCluster
+      ),
     enabled: options?.enabled ?? true,
     staleTime: options?.staleTime || 30000, // 30 seconds cache
   })
@@ -1146,10 +1267,26 @@ export const usePodFiles = (
   path: string,
   options?: { enabled?: boolean }
 ) => {
+  const { currentCluster } = useCluster()
   return useQuery({
-    queryKey: ['pod-files', namespace, podName, container, path],
-    queryFn: () => podListFiles(namespace, podName, container, path),
-    enabled: options?.enabled !== false,
+    queryKey: [
+      'pod-files',
+      namespace,
+      podName,
+      container,
+      path,
+      currentCluster,
+    ],
+    queryFn: ({ signal }) =>
+      podListFiles(
+        namespace,
+        podName,
+        container,
+        path,
+        { signal },
+        currentCluster
+      ),
+    enabled: options?.enabled !== false && !!currentCluster,
     staleTime: 10000, // 10 seconds cache
   })
 }

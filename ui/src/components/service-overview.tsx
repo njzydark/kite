@@ -17,12 +17,11 @@ import { getEventTime, getServiceExternalIP } from '@/lib/k8s'
 import { withSubPath } from '@/lib/subpath'
 import { formatDate } from '@/lib/utils'
 import { useOwnerInfo } from '@/hooks/use-owner-info'
-import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ServiceAccess } from '@/components/service-access'
 import { Column, SimpleTable } from '@/components/simple-table'
 import {
-  WorkloadInfoBlock,
+  SelectorBadges,
   WorkloadInfoRow,
 } from '@/components/workload-overview-parts'
 import { WorkloadPodsCard } from '@/components/workload-pods-card'
@@ -183,13 +182,13 @@ function ServiceEndpointResourceCard({
   const data = resources || []
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {title} ({data.length})
         </CardTitle>
       </CardHeader>
-      <CardContent className="px-0">
+      <CardContent className="p-0">
         {isLoading ? (
           <div className="px-4 py-3 text-center text-muted-foreground">
             {loadingText}
@@ -214,21 +213,21 @@ function ServiceInformationCard({
   const selectorEntries = Object.entries(service.spec?.selector || {})
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2.5 !pb-2.5">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">
           {t('common.fields.information')}
         </CardTitle>
       </CardHeader>
-      <CardContent className="px-3 pb-3 pt-1">
+      <CardContent>
         <div className="space-y-3">
-          <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
-            <WorkloadInfoBlock label={t('common.fields.created')}>
+          <div className="grid gap-x-8 gap-y-2 md:grid-cols-2">
+            <WorkloadInfoRow label={t('common.fields.created')}>
               {service.metadata?.creationTimestamp
                 ? formatDate(service.metadata.creationTimestamp)
                 : '-'}
-            </WorkloadInfoBlock>
-            <WorkloadInfoBlock
+            </WorkloadInfoRow>
+            <WorkloadInfoRow
               label={t('common.fields.owner')}
               truncate={!!ownerInfo}
             >
@@ -250,28 +249,7 @@ function ServiceInformationCard({
                   {t('common.values.none')}
                 </span>
               )}
-            </WorkloadInfoBlock>
-            <WorkloadInfoBlock label={t('common.fields.selector')}>
-              {selectorEntries.length > 0 ? (
-                <div className="flex min-w-0 flex-wrap gap-1">
-                  {selectorEntries.map(([key, value]) => (
-                    <Badge
-                      key={key}
-                      variant="outline"
-                      className="max-w-full truncate font-mono"
-                      title={`${key}=${value}`}
-                    >
-                      {key}={value}
-                    </Badge>
-                  ))}
-                </div>
-              ) : (
-                <span className="text-muted-foreground">-</span>
-              )}
-            </WorkloadInfoBlock>
-          </div>
-
-          <div className="grid gap-x-8 gap-y-2 border-t border-border/60 pt-3 md:grid-cols-2">
+            </WorkloadInfoRow>
             <WorkloadInfoRow label={t('common.fields.type')}>
               {service.spec?.type || 'ClusterIP'}
             </WorkloadInfoRow>
@@ -295,12 +273,17 @@ function ServiceInformationCard({
             />
           </div>
 
-          <div className="border-t border-border/60 pt-2">
+          <div className="space-y-2 border-t border-border/60 pt-2">
+            <WorkloadInfoRow
+              label={t('common.fields.selector')}
+              truncate={false}
+            >
+              <SelectorBadges entries={selectorEntries} />
+            </WorkloadInfoRow>
             <WorkloadInfoRow
               label={t('common.fields.uid')}
               mono
               truncate={false}
-              compact
             >
               <span className="break-all">{service.metadata?.uid || '-'}</span>
             </WorkloadInfoRow>

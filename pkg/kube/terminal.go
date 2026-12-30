@@ -25,13 +25,14 @@ type TerminalMessage struct {
 
 // TerminalSession manages a WebSocket connection for terminal communication
 type TerminalSession struct {
-	k8sClient *K8sClient
-	conn      *wsutil.Conn
-	sizeChan  chan *remotecommand.TerminalSize
-	namespace string
-	podName   string
-	container string
-	cancel    context.CancelFunc
+	k8sClient    *K8sClient
+	conn         *wsutil.Conn
+	sizeChan     chan *remotecommand.TerminalSize
+	namespace    string
+	podName      string
+	container    string
+	cancel       context.CancelFunc
+	pendingInput string
 }
 
 func NewTerminalSession(client *K8sClient, conn *wsutil.Conn, namespace, podName, container string) *TerminalSession {
@@ -45,12 +46,10 @@ func NewTerminalSession(client *K8sClient, conn *wsutil.Conn, namespace, podName
 	}
 }
 
-func (session *TerminalSession) Start(ctx context.Context, subResource string) error {
+func (session *TerminalSession) Start(ctx context.Context, subResource, userKey string) error {
+	ctx, session.cancel = context.WithCancel(ctx)
+	defer session.cancel()
 	attach := subResource == "attach"
-	if attach {
-		ctx, session.cancel = context.WithCancel(ctx)
-		defer session.cancel()
-	}
 	req := session.k8sClient.ClientSet.CoreV1().RESTClient().Post().
 		Resource(string(common.Pods)).
 		Name(session.podName).
@@ -70,7 +69,7 @@ func (session *TerminalSession) Start(ctx context.Context, subResource string) e
 	} else {
 		req.VersionedParams(&corev1.PodExecOptions{
 			Container: session.container,
-			Command:   []string{"sh", "-c", "bash || sh"},
+			Command:   []string{"sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"},
 			Stdin:     true,
 			Stdout:    true,
 			Stderr:    false,
@@ -78,7 +77,7 @@ func (session *TerminalSession) Start(ctx context.Context, subResource string) e
 		}, scheme.ParameterCodec)
 	}
 
-	exec, err := newRemoteCommandExecutor(session.k8sClient.Configuration, req.URL())
+	exec, err := newRemoteCommandExecutor(session.k8sClient.Configuration, req.URL(), userKey)
 	if err != nil {
 		log.Printf("Failed to create executor: %v", err)
 		session.SendErrorMessage(fmt.Sprintf("Failed to create executor: %v", err))
@@ -110,6 +109,11 @@ func (session *TerminalSession) Close() {
 }
 
 func (session *TerminalSession) Read(p []byte) (int, error) {
+	if len(session.pendingInput) > 0 {
+		n := copy(p, session.pendingInput)
+		session.pendingInput = session.pendingInput[n:]
+		return n, nil
+	}
 	var msg TerminalMessage
 	err := session.conn.ReadJSON(&msg)
 	if err != nil {
@@ -122,8 +126,9 @@ func (session *TerminalSession) Read(p []byte) (int, error) {
 
 	switch msg.Type {
 	case "stdin":
-		data := []byte(msg.Data)
-		return copy(p, data), nil
+		n := copy(p, msg.Data)
+		session.pendingInput = msg.Data[n:]
+		return n, nil
 	case "resize":
 		if msg.Rows > 0 && msg.Cols > 0 {
 			select {

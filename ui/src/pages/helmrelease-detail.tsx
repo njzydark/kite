@@ -1,11 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import {
-  IconCircleCheckFilled,
-  IconExclamationCircle,
-} from '@tabler/icons-react'
 import * as yaml from 'js-yaml'
 import type { Container, Pod } from 'kubernetes-types/core/v1'
-import { Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -73,11 +69,11 @@ import {
 } from '@/components/pod-overview-sidebar'
 import { PodStatusIcon } from '@/components/pod-status-icon'
 import { ResourceIframeDialogContent } from '@/components/resource-iframe-dialog-content'
+import { ResourceYaml } from '@/components/resource-yaml'
 import { SimpleTable } from '@/components/simple-table'
 import { SimpleYamlEditor } from '@/components/simple-yaml-editor'
 import { WorkloadSummaryCard } from '@/components/workload-overview-parts'
 import { WorkloadPodsCard } from '@/components/workload-pods-card'
-import { YamlEditor } from '@/components/yaml-editor'
 import {
   YamlFileTreeDiffViewerNative as YamlFileTreeDiffViewer,
   YamlFileTreeViewerNative as YamlFileTreeViewer,
@@ -91,10 +87,7 @@ import {
   useHelmReleaseChartSelection,
 } from './helmrelease-chart-selection'
 import { HelmReleaseChartSelector } from './helmrelease-chart-selector'
-import {
-  ResourceDetailShell,
-  type ResourceDetailShellTab,
-} from './resource-detail-shell'
+import { ResourceDetailShell } from './resource-detail-shell'
 
 const helmResourceMetadataByAlias = new Map<string, ResourceMetadata>(
   resourceMetadataList.flatMap((item) =>
@@ -186,6 +179,17 @@ function HelmReleaseResourceLink({
   )
 }
 
+function pluralizeKind(kind: string) {
+  const lower = kind.toLowerCase()
+  if (/[^aeiou]y$/.test(lower)) {
+    return `${lower.slice(0, -1)}ies`
+  }
+  if (/(?:s|x|z|ch|sh)$/.test(lower)) {
+    return `${lower}es`
+  }
+  return `${lower}s`
+}
+
 function getHelmReleaseResourcePath(resource: HelmReleaseResource) {
   const metadata = getHelmReleaseResourceMetadata(resource)
 
@@ -201,7 +205,7 @@ function getHelmReleaseResourcePath(resource: HelmReleaseResource) {
     return undefined
   }
   return getCRDResourcePath(
-    `${resource.kind.toLowerCase()}s`,
+    pluralizeKind(resource.kind),
     resource.apiVersion,
     resource.namespace,
     resource.name
@@ -221,7 +225,7 @@ function toHelmRelatedResource(
   const metadata = getHelmReleaseResourceMetadata(resource)
   return {
     type: (metadata?.type ||
-      `${resource.kind.toLowerCase()}s`) as RelatedResources['type'],
+      pluralizeKind(resource.kind)) as RelatedResources['type'],
     apiVersion: resource.apiVersion,
     name: resource.name,
     namespace: resource.namespace,
@@ -246,8 +250,6 @@ function getHelmRelatedResourceGroupOrder(resource: RelatedResources) {
       return 1.5
     case 'services':
     case 'ingresses':
-    case 'gateways':
-    case 'httproutes':
       return 2
     default:
       return 3
@@ -580,7 +582,7 @@ function HelmReleaseHistoryTable({
   if (isLoading) {
     return (
       <Card>
-        <CardContent className="pt-6 text-sm text-muted-foreground">
+        <CardContent className="text-sm text-muted-foreground">
           {t('common.messages.loading')}
         </CardContent>
       </Card>
@@ -590,7 +592,7 @@ function HelmReleaseHistoryTable({
   if (isError) {
     return (
       <Card>
-        <CardContent className="pt-6 text-sm text-destructive">
+        <CardContent className="text-sm text-destructive">
           {translateError(error, t)}
         </CardContent>
       </Card>
@@ -778,7 +780,7 @@ function HelmReleaseSummaryGrid({ release }: { release: HelmRelease }) {
   const status = release.status?.status || '-'
 
   return (
-    <div className="grid gap-3 md:grid-cols-2 @4xl/helmrelease-overview:grid-cols-6">
+    <div className="grid gap-3 md:grid-cols-2 @4xl/helmrelease-overview:grid-cols-4">
       <WorkloadSummaryCard
         label={t('common.fields.status')}
         value={
@@ -789,6 +791,12 @@ function HelmReleaseSummaryGrid({ release }: { release: HelmRelease }) {
             />
             <span className="truncate">{status}</span>
           </span>
+        }
+        detail={
+          <>
+            {t('common.fields.revision')}{' '}
+            <span className="font-mono">{release.spec?.revision || '-'}</span>
+          </>
         }
       />
       <WorkloadSummaryCard
@@ -804,39 +812,30 @@ function HelmReleaseSummaryGrid({ release }: { release: HelmRelease }) {
       <WorkloadSummaryCard
         label={t('helm.fields.appVersion')}
         value={release.spec?.appVersion || '-'}
-      />
-      <WorkloadSummaryCard
-        label={t('common.fields.revision')}
-        value={release.spec?.revision || '-'}
+        mono
       />
       <WorkloadSummaryCard
         label={t('helm.fields.lastDeployed')}
         value={
-          release.status?.lastDeployed
-            ? t('common.messages.timeAgo', {
+          release.status?.lastDeployed ? (
+            <span title={formatDate(release.status.lastDeployed)}>
+              {t('common.messages.timeAgo', {
                 time: getAge(release.status.lastDeployed),
-              })
-            : '-'
+              })}
+            </span>
+          ) : (
+            '-'
+          )
         }
         detail={
-          release.status?.lastDeployed
-            ? formatDate(release.status.lastDeployed)
-            : '-'
-        }
-      />
-      <WorkloadSummaryCard
-        label={t('helm.fields.firstDeployed')}
-        value={
-          release.status?.firstDeployed
-            ? t('common.messages.timeAgo', {
-                time: getAge(release.status.firstDeployed),
-              })
-            : '-'
-        }
-        detail={
-          release.status?.firstDeployed
-            ? formatDate(release.status.firstDeployed)
-            : '-'
+          <>
+            {t('helm.fields.firstDeployed')}{' '}
+            <span className="font-mono">
+              {release.status?.firstDeployed
+                ? formatDate(release.status.firstDeployed)
+                : '-'}
+            </span>
+          </>
         }
       />
     </div>
@@ -938,11 +937,11 @@ function HelmReleaseTextCard({
   }
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-lg border-border/70 py-0 shadow-none">
-      <CardHeader className="px-3 py-2 !pb-2">
+    <Card variant="compact">
+      <CardHeader>
         <CardTitle className="text-balance text-sm">{title}</CardTitle>
       </CardHeader>
-      <CardContent className="px-3 pb-2 pt-0">
+      <CardContent>
         <pre className="m-0 whitespace-pre-wrap break-words text-sm leading-5 text-foreground/70">
           {content}
         </pre>
@@ -993,7 +992,6 @@ function UpgradeHelmReleaseDialog({
     activeChart,
     activeChartSource,
     activeRepository,
-    selectedChart,
     currentVersionChart,
   } = chartSelection
   const latestChartQuery = useHelmChart(
@@ -1013,14 +1011,11 @@ function UpgradeHelmReleaseDialog({
     latestChartQuery.data?.version ||
     activeChart?.version ||
     ''
-  const canUseCurrentChart =
-    isSameHelmVersion(activeVersion, currentVersion) && !selectedChart
   const selectedChartQuery = useHelmChart(
     activeRepository || undefined,
     chartName,
     activeVersion || undefined,
-    activeChartSource,
-    !canUseCurrentChart
+    activeChartSource
   )
   const defaultValuesQuery = useHelmChartContent(
     activeRepository || undefined,
@@ -1050,12 +1045,9 @@ function UpgradeHelmReleaseDialog({
     }
     return [{ version: activeVersion }, ...versionOptions]
   }, [activeVersion, versionOptions])
-  const chartUrl = canUseCurrentChart
-    ? undefined
-    : selectedChartQuery.data?.chartUrl
+  const chartUrl = selectedChartQuery.data?.chartUrl
   const isVersionLoading = !!activeChart && latestChartQuery.isLoading
-  const isChartPackageLoading =
-    !!activeChart && !canUseCurrentChart && selectedChartQuery.isLoading
+  const isChartPackageLoading = !!activeChart && selectedChartQuery.isLoading
   const isDefaultValuesLoading = defaultValuesQuery.isLoading
   const readableError = error.replace(/\s&&\s/g, '\n')
   const defaultValues = isDefaultValuesLoading
@@ -1076,7 +1068,7 @@ function UpgradeHelmReleaseDialog({
   const buildUpgradeRequest = (): HelmReleaseUpgradeRequest | null => {
     setError('')
 
-    if (!chartUrl && !canUseCurrentChart) {
+    if (!chartUrl) {
       setError(t('helmCharts.messages.noChartUrl'))
       return null
     }
@@ -1097,13 +1089,9 @@ function UpgradeHelmReleaseDialog({
     }
 
     return {
-      ...(chartUrl
-        ? {
-            chartUrl,
-            repositoryName: activeChart?.repositoryName,
-            source: activeChart?.source,
-          }
-        : {}),
+      chartUrl,
+      repositoryName: activeChart?.repositoryName,
+      source: activeChart?.source,
       values,
       forceConflicts,
       wait,
@@ -1271,7 +1259,7 @@ function UpgradeHelmReleaseDialog({
                     </SelectContent>
                   </Select>
                 ) : (
-                  <div className="flex h-9 items-center rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">
+                  <div className="flex h-8 items-center rounded-md border bg-muted/30 px-3 text-sm text-muted-foreground">
                     {isVersionLoading ? (
                       <>
                         <Loader2 className="mr-2 size-4 animate-spin" />
@@ -1442,7 +1430,7 @@ function UpgradeHelmReleaseDialog({
                   isDryRunning ||
                   !activeVersion ||
                   isChartPackageLoading ||
-                  (!chartUrl && !canUseCurrentChart)
+                  !chartUrl
                 }
               >
                 {isDryRunning ? (
@@ -1459,7 +1447,7 @@ function UpgradeHelmReleaseDialog({
                 isDryRunning ||
                 !activeVersion ||
                 isChartPackageLoading ||
-                (!chartUrl && !canUseCurrentChart)
+                !chartUrl
               }
             >
               {isUpgrading ? <Loader2 className="size-4 animate-spin" /> : null}
@@ -1550,76 +1538,6 @@ export function HelmReleaseDetail(props: { namespace: string; name: string }) {
     ]
   )
 
-  const tabs = useMemo<ResourceDetailShellTab<HelmRelease>[]>(
-    () => [
-      {
-        value: 'values',
-        label: t('helm.tabs.values'),
-        content: data ? (
-          <YamlEditor
-            value={yaml.dump(data.spec?.values || {}, { indent: 2 })}
-            title={t('helm.tabs.values')}
-            readOnly
-            showControls={false}
-          />
-        ) : null,
-      },
-      {
-        value: 'resources',
-        label: t('common.fields.resources'),
-        content: <ResourcesTable resources={data?.status?.resources} />,
-      },
-      {
-        value: 'history',
-        label: t('common.tabs.history'),
-        content: (
-          <HelmReleaseHistoryTable
-            namespace={namespace}
-            name={name}
-            currentRevision={data?.spec?.revision}
-            onRollbackComplete={refetch}
-          />
-        ),
-      },
-      {
-        value: 'logs',
-        label: t('common.tabs.logs'),
-        content: (
-          <LogViewer
-            namespace={namespace}
-            pods={releasePods || []}
-            containers={containers}
-            initContainers={initContainers}
-            labelSelector={labelSelector}
-          />
-        ),
-      },
-      {
-        value: 'manifest',
-        label: t('helm.tabs.manifest'),
-        content: data ? (
-          <YamlFileTreeViewer
-            files={manifestFiles}
-            title={t('helm.tabs.manifest')}
-            emptyMessage={t('helm.messages.noResources')}
-          />
-        ) : null,
-      },
-    ],
-    [
-      containers,
-      data,
-      initContainers,
-      labelSelector,
-      manifestFiles,
-      name,
-      namespace,
-      refetch,
-      releasePods,
-      t,
-    ]
-  )
-
   return (
     <ResourceDetailShell
       resourceType="helmrelease"
@@ -1640,16 +1558,70 @@ export function HelmReleaseDetail(props: { namespace: string; name: string }) {
           />
         ) : null
       }
-      overview={
-        data ? (
-          <HelmReleaseOverview
-            release={data}
-            pods={releasePods}
-            isPodsLoading={isPodsLoading}
-          />
-        ) : null
-      }
-      preYamlTabs={tabs}
+      tabs={[
+        {
+          value: 'overview',
+          label: t('common.tabs.overview'),
+          content: data ? (
+            <HelmReleaseOverview
+              release={data}
+              pods={releasePods}
+              isPodsLoading={isPodsLoading}
+            />
+          ) : null,
+        },
+        {
+          value: 'values',
+          label: t('helm.tabs.values'),
+          content: data ? (
+            <ResourceYaml
+              value={data.spec?.values || {}}
+              title={t('helm.tabs.values')}
+            />
+          ) : null,
+        },
+        {
+          value: 'resources',
+          label: t('common.fields.resources'),
+          content: <ResourcesTable resources={data?.status?.resources} />,
+        },
+        {
+          value: 'history',
+          label: t('common.tabs.history'),
+          content: (
+            <HelmReleaseHistoryTable
+              namespace={namespace}
+              name={name}
+              currentRevision={data?.spec?.revision}
+              onRollbackComplete={refetch}
+            />
+          ),
+        },
+        {
+          value: 'logs',
+          label: t('common.tabs.logs'),
+          content: (
+            <LogViewer
+              namespace={namespace}
+              pods={releasePods || []}
+              containers={containers}
+              initContainers={initContainers}
+              labelSelector={labelSelector}
+            />
+          ),
+        },
+        {
+          value: 'manifest',
+          label: t('helm.tabs.manifest'),
+          content: data ? (
+            <YamlFileTreeViewer
+              files={manifestFiles}
+              title={t('helm.tabs.manifest')}
+              emptyMessage={t('helm.messages.noResources')}
+            />
+          ) : null,
+        },
+      ]}
       showDescribe={false}
       showDelete
       headerActions={
@@ -1663,9 +1635,9 @@ export function HelmReleaseDetail(props: { namespace: string; name: string }) {
             onClick={() => setAutoUpgradeDialogOpen(true)}
           >
             {autoUpgradeLastError ? (
-              <IconExclamationCircle className="size-4 fill-red-500 dark:fill-red-400" />
+              <AlertCircle className="size-4 text-destructive" />
             ) : isAutoUpgradeEnabled ? (
-              <IconCircleCheckFilled className="size-4 fill-green-500 dark:fill-green-400" />
+              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
             ) : null}
             {t('helm.actions.autoUpgrade')}
           </Button>

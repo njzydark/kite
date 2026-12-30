@@ -2,6 +2,8 @@
 
 This guide provides detailed instructions for installing Kite in a Kubernetes environment.
 
+Looking for a local app? [Kite Desktop (Beta)](./desktop) connects to your clusters using your kubeconfig, without deploying Kite to Kubernetes. [Download from the latest release](https://github.com/kite-org/kite/releases/latest).
+
 ## Prerequisites
 
 - `kubectl` with cluster administrator privileges
@@ -24,7 +26,7 @@ Or install from Helm repository:
 
 ```bash
 # Add Kite repository
-helm repo add kite https://kite-org.github.io/kite/
+helm repo add kite https://charts.kitehq.dev
 
 # Update repository information
 helm repo update

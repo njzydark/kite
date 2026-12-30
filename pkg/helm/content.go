@@ -11,10 +11,8 @@ import (
 	"github.com/zxh326/kite/pkg/helmutil"
 	"github.com/zxh326/kite/pkg/model"
 	"helm.sh/helm/v4/pkg/chart/common"
-	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/registry"
 	repo "helm.sh/helm/v4/pkg/repo/v1"
-	"sigs.k8s.io/yaml"
 )
 
 func (h *HelmChartHandler) ListCharts(c *gin.Context) {
@@ -190,10 +188,10 @@ func toHelmChart(repository model.HelmRepository, generated time.Time, entry *re
 
 func sortHelmChartVersions(versions []helmChartVersion) {
 	sort.SliceStable(versions, func(i, j int) bool {
-		if cmp := compareTimes(versions[i].PublishedAt, versions[j].PublishedAt); cmp != 0 {
+		if cmp := compareChartVersions(versions[i].Version, versions[j].Version); cmp != 0 {
 			return cmp > 0
 		}
-		return compareChartVersions(versions[i].Version, versions[j].Version) > 0
+		return compareTimes(versions[i].PublishedAt, versions[j].PublishedAt) > 0
 	})
 }
 
@@ -269,26 +267,6 @@ func findReadme(files []*common.File) string {
 		}
 	}
 	return ""
-}
-
-func chartValues(loadedChart *chart.Chart) (string, error) {
-	for _, file := range loadedChart.Raw {
-		if file == nil {
-			continue
-		}
-		name := strings.ToLower(file.Name)
-		if name == "values.yaml" || name == "values.yml" {
-			return string(file.Data), nil
-		}
-	}
-	if len(loadedChart.Values) == 0 {
-		return "", nil
-	}
-	values, err := yaml.Marshal(loadedChart.Values)
-	if err != nil {
-		return "", err
-	}
-	return string(values), nil
 }
 
 func chartTemplates(files []*common.File) []chartTemplate {

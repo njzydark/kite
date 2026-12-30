@@ -153,7 +153,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	s.mu.Unlock()
 	if item == nil && entry.Public {
-		cs, err := s.cm.GetClientSet(entry.Cluster)
+		cs, err := s.clientForOwner(entry.Cluster, entry.UserID)
 		if err == nil {
 			item, _, err = s.issue(r.Context(), cs, *owner, entry)
 		}

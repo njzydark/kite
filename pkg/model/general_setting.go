@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/zxh326/kite/pkg/common"
 	"gorm.io/gorm"
@@ -12,7 +14,7 @@ import (
 )
 
 const DefaultGeneralAIModel = "gpt-4o-mini"
-const DefaultGeneralAnthropicModel = "claude-sonnet-4-5"
+const DefaultGeneralAnthropicModel = "claude-sonnet-5-5"
 const DefaultGeneralKubectlImage = "zzde/kubectl:latest"
 const DefaultGeneralNodeTerminalImage = "busybox:latest"
 const DefaultGeneralClusterAgentImage = "ghcr.io/kite-org/kite:latest"
@@ -20,6 +22,8 @@ const DefaultGeneralClusterAgentImage = "ghcr.io/kite-org/kite:latest"
 const GeneralAIProviderOpenAI = "openai"
 const GeneralAIProviderAnthropic = "anthropic"
 const DefaultGeneralAIProvider = GeneralAIProviderOpenAI
+
+var jwtSecretMu sync.Mutex
 
 func DefaultGeneralNodeTerminalImageValue() string {
 	image := strings.TrimSpace(common.NodeTerminalImage)
@@ -48,6 +52,8 @@ func DefaultGeneralClusterAgentImageValue() string {
 type GeneralSetting struct {
 	Model
 	AIAgentEnabled          bool         `json:"aiAgentEnabled" gorm:"column:ai_agent_enabled;type:boolean;not null;default:false"`
+	AIFloatingEnabled       bool         `json:"aiFloatingEnabled" gorm:"column:ai_floating_enabled;type:boolean;not null;default:true"`
+	AIAutoApproveEnabled    bool         `json:"aiAutoApproveEnabled" gorm:"column:ai_auto_approve_enabled;type:boolean;not null;default:true"`
 	AIProvider              string       `json:"aiProvider" gorm:"column:ai_provider;type:varchar(50);not null;default:'openai'"`
 	AIModel                 string       `json:"aiModel" gorm:"column:ai_model;type:varchar(255);not null;default:'gpt-4o-mini'"`
 	AIAPIKey                SecretString `json:"aiApiKey" gorm:"column:ai_api_key;type:text"`
@@ -57,7 +63,11 @@ type GeneralSetting struct {
 	KubectlImage            string       `json:"kubectlImage" gorm:"column:kubectl_image;type:varchar(255);not null;default:'zzde/kubectl:latest'"`
 	NodeTerminalImage       string       `json:"nodeTerminalImage" gorm:"column:node_terminal_image;type:varchar(255);not null;default:'busybox:latest'"`
 	ClusterAgentImage       string       `json:"clusterAgentImage" gorm:"column:cluster_agent_image;type:varchar(255);not null;default:'ghcr.io/kite-org/kite:latest'"`
+	PluginCatalogURL        string       `json:"pluginCatalogUrl" gorm:"column:plugin_catalog_url;type:varchar(2048)"`
+	AllowedImageRegistries  SliceString  `json:"allowedImageRegistries" gorm:"column:allowed_image_registries;type:text"`
 	EnableAnalytics         bool         `json:"enableAnalytics" gorm:"column:enable_analytics;type:boolean;not null;default:false"`
+	AnalyticsInstallationID string       `json:"-" gorm:"type:varchar(32)"`
+	AnalyticsLastAttemptAt  *time.Time   `json:"-"`
 	EnableVersionCheck      bool         `json:"enableVersionCheck" gorm:"column:enable_version_check;type:boolean;not null;default:true"`
 	PasswordLoginDisabled   bool         `json:"passwordLoginDisabled" gorm:"column:password_login_disabled;type:boolean;not null;default:false"`
 	EnableMFA               bool         `json:"enableMFA" gorm:"column:enable_mfa;type:boolean;not null;default:true"`
@@ -137,19 +147,21 @@ func GetGeneralSetting() (*GeneralSetting, error) {
 	}
 
 	setting = GeneralSetting{
-		Model:              Model{ID: 1},
-		AIAgentEnabled:     false,
-		AIProvider:         DefaultGeneralAIProvider,
-		AIModel:            DefaultGeneralAIModel,
-		AIMaxTokens:        16384,
-		KubectlEnabled:     true,
-		KubectlImage:       DefaultGeneralKubectlImageValue(),
-		NodeTerminalImage:  DefaultGeneralNodeTerminalImageValue(),
-		ClusterAgentImage:  DefaultGeneralClusterAgentImageValue(),
-		EnableAnalytics:    common.EnableAnalytics,
-		EnableVersionCheck: common.EnableVersionCheck,
-		EnableMFA:          true,
-		EnablePasskeyLogin: true,
+		Model:                Model{ID: 1},
+		AIAgentEnabled:       false,
+		AIFloatingEnabled:    true,
+		AIAutoApproveEnabled: true,
+		AIProvider:           DefaultGeneralAIProvider,
+		AIModel:              DefaultGeneralAIModel,
+		AIMaxTokens:          16384,
+		KubectlEnabled:       true,
+		KubectlImage:         DefaultGeneralKubectlImageValue(),
+		NodeTerminalImage:    DefaultGeneralNodeTerminalImageValue(),
+		ClusterAgentImage:    DefaultGeneralClusterAgentImageValue(),
+		EnableAnalytics:      common.IsAnalyticsEnabled(),
+		EnableVersionCheck:   common.IsVersionCheckEnabled(),
+		EnableMFA:            true,
+		EnablePasskeyLogin:   true,
 	}
 	if err := ensureJWTSecret(&setting, nil); err != nil {
 		return nil, err
@@ -180,13 +192,19 @@ func applyRuntimeGeneralSetting(setting *GeneralSetting) {
 	if setting == nil {
 		return
 	}
-	common.EnableAnalytics = setting.EnableAnalytics
-	common.EnableVersionCheck = setting.EnableVersionCheck
+	common.SetAnalyticsEnabled(setting.EnableAnalytics)
+	common.SetVersionCheckEnabled(setting.EnableVersionCheck)
+	registries, _ := common.NormalizeAllowedImageRegistries(setting.AllowedImageRegistries)
+	setting.AllowedImageRegistries = SliceString(registries)
+	common.SetAllowedImageRegistries(registries)
 }
 
 func ensureJWTSecret(setting *GeneralSetting, updates map[string]interface{}) error {
+	jwtSecretMu.Lock()
+	defer jwtSecretMu.Unlock()
+
 	storedSecret := strings.TrimSpace(string(setting.JWTSecret))
-	configuredSecret := strings.TrimSpace(common.JwtSecret)
+	configuredSecret := strings.TrimSpace(common.GetJWTSecret())
 
 	switch {
 	case configuredSecret != "" && configuredSecret != common.DefaultJWTSecret:
@@ -196,10 +214,10 @@ func ensureJWTSecret(setting *GeneralSetting, updates map[string]interface{}) er
 				updates["jwt_secret"] = setting.JWTSecret
 			}
 		}
-		common.JwtSecret = configuredSecret
+		common.SetJWTSecret(configuredSecret)
 		return nil
 	case storedSecret != "" && storedSecret != common.DefaultJWTSecret:
-		common.JwtSecret = storedSecret
+		common.SetJWTSecret(storedSecret)
 		return nil
 	default:
 		generatedSecret, err := generateJWTSecret()
@@ -207,7 +225,7 @@ func ensureJWTSecret(setting *GeneralSetting, updates map[string]interface{}) er
 			return err
 		}
 		setting.JWTSecret = SecretString(generatedSecret)
-		common.JwtSecret = generatedSecret
+		common.SetJWTSecret(generatedSecret)
 		if updates != nil {
 			updates["jwt_secret"] = setting.JWTSecret
 		}

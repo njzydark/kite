@@ -6,13 +6,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/zxh326/kite/pkg/cluster"
+	"github.com/zxh326/kite/pkg/model"
 )
 
 const (
 	ClusterNameHeader = "x-cluster-name"
 	ClusterNameKey    = "cluster-name"
-	K8sClientKey      = "k8s-client"
-	PromClientKey     = "prom-client"
 )
 
 type clusterClientSetProvider interface {
@@ -40,6 +39,21 @@ func ClusterMiddleware(cm clusterClientSetProvider) gin.HandlerFunc {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			c.Abort()
 			return
+		}
+		if cluster.Impersonate {
+			userVal, exists := c.Get("user")
+			user, ok := userVal.(model.User)
+			if !exists || !ok {
+				c.JSON(http.StatusForbidden, gin.H{"error": "authenticated user required for impersonated cluster"})
+				c.Abort()
+				return
+			}
+			cluster, err = cluster.ForUser(user)
+			if err != nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				c.Abort()
+				return
+			}
 		}
 		c.Set("cluster", cluster)
 		c.Set(ClusterNameKey, cluster.Name)
